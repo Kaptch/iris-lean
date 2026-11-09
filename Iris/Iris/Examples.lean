@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Iris.Examples.ClosedProofs
+public import Iris.Examples.FirstOrderProcesses
 public import Iris.Examples.Fix
 public import Iris.Examples.HeapLang
 public import Iris.Examples.IProp
