@@ -93,6 +93,25 @@ theorem lift_mk {β : Sort v} (f : Chain α → β) (resp) (c : Chain α) :
     lift f resp (mk c) = f c :=
   rfl
 
+def lift₂ {β : Sort v} (f : Chain α → Chain α → β)
+    (resp : ∀ a b c d, Raw.Equiv a c → Raw.Equiv b d → f a b = f c d) :
+    Completion α → Completion α → β :=
+  OFE.ofQuotient.lift₂ f resp
+
+@[simp]
+theorem lift₂_mk {β : Sort v} (f : Chain α → Chain α → β) (resp) (a b : Chain α) :
+    lift₂ f resp (mk a) (mk b) = f a b :=
+  rfl
+
+/-- A possibly noncomputable choice of representative chain of a completion. -/
+noncomputable def out (c : Completion α) : Chain α := Classical.choose (Quotient.exists_rep c)
+
+@[simp]
+theorem mk_out (c : Completion α) : mk (out c) = c := Classical.choose_spec (Quotient.exists_rep c)
+
+theorem out_dist {c : Chain α} {n : Nat} : out (mk c) n ≡{n}≡ c n :=
+  (exact (mk_out (mk c))) n
+
 #rocq_ignore chain_ofe_mixin "Non needed."
 
 @[rocq_alias chainO]
@@ -145,6 +164,19 @@ noncomputable def diagonal (c : Chain (Completion α)) : Completion α :=
 noncomputable instance instIsCOFE : IsCOFE (Completion α) where
   compl := diagonal
   conv_compl {n c} := Classical.choose_spec (exists_limit c) n
+
+instance instDiscrete [OFE.Discrete α] : OFE.Discrete (Completion α) where
+  discrete_0 {x y} h := by
+    induction x using ind with
+    | mk c =>
+      induction y using ind with
+      | mk d =>
+        apply sound
+        intro n
+        have h0 : c 0 = d 0 := OFE.Discrete.discrete ((dist_mk.mp h) 0 (Nat.le_refl 0))
+        have hc : c n = c 0 := OFE.Discrete.discrete (c.cauchy (Nat.zero_le n))
+        have hd : d n = d 0 := OFE.Discrete.discrete (d.cauchy (Nat.zero_le n))
+        exact (hc.trans (h0.trans hd.symm)).dist
 
 def complete [IsCOFE α] : Completion α -n> α where
   f := lift COFE.compl fun x y h => OFE.eq_dist_2 fun n =>

@@ -454,6 +454,17 @@ theorem op_def {x y : Agree α} : x • y = op x y := rfl
 theorem validN_def {x : Agree α} : ✓{n} x ↔ validN n x := .rfl
 theorem valid_def {x : Agree α} : ✓ x ↔ valid x := .rfl
 
+/-- Membership in a product of agreements: it is membership in one of the factors. -/
+@[simp] theorem mem_op {a : α} {x y : Agree α} : a ∈ x • y ↔ a ∈ x ∨ a ∈ y :=
+  ind₂ (motive := fun x y => a ∈ x • y ↔ a ∈ x ∨ a ∈ y) (fun _ _ => by
+    simp [op_def, op_mk, Raw.op, List.mem_append]) x y
+
+/-- `n`-equivalence transports witnesses of membership. -/
+theorem exists_mem_of_dist {a : α} {x y : Agree α} {n : Nat} (h : x ≡{n}≡ y) (ha : a ∈ x) :
+    ∃ b ∈ y, a ≡{n}≡ b :=
+  ind₂ (motive := fun x y => x ≡{n}≡ y → a ∈ x → ∃ b ∈ y, a ≡{n}≡ b)
+    (fun _ _ hxy hmem => (dist_mk.mp hxy).1 a (mem_mk.mp hmem)) x y h ha
+
 @[rocq_alias agree_pcore]
 theorem pcore_some {x : Agree α} : pcore x = some x := rfl
 
@@ -524,6 +535,9 @@ end Agree
 def toAgree (a : α) : Agree α := Agree.mk (Agree.Raw.toAgree a)
 
 theorem toAgree_def {a : α} : toAgree a = Agree.mk (Agree.Raw.toAgree a) := rfl
+
+@[simp] theorem mem_toAgree {a b : α} : a ∈ toAgree b ↔ a = b := by
+  simp [toAgree, Agree.Raw.toAgree]
 
 section
 

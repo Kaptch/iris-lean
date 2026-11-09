@@ -20,6 +20,7 @@ public import Iris.Algebra.Functions
 public import Iris.Algebra.GenMap
 public import Iris.Algebra.Heap
 public import Iris.Algebra.HeapView
+public import Iris.Algebra.Hyperspace
 public import Iris.Algebra.IProp
 public import Iris.Algebra.IsOp
 public import Iris.Algebra.LeibnizMultiSet
