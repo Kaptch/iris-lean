@@ -11,14 +11,15 @@ open Iris BI OFE COFE
 
 namespace Iris.Examples.FirstOrderProcesses
 
-variable (Value Label : Type) [COFE Value] [Inhabited Value] [COFE Label]
+variable (Value Label : Type) [Inhabited Label] [COFE Value] [COFE Label]
 
 /-- The functor `X |-> Value + D(Label × Later X)`. -/
 abbrev ProcF : OFunctorPre :=
   SumOF (constOF Value)
     (HyperspaceOF (ProdOF (constOF Label) (LaterOF IdOF)))
 
-instance : Inhabited (ProcF Value Label (ULift Unit) (ULift Unit)) := ⟨Sum.inl Inhabited.default⟩
+instance : Inhabited (ProcF Value Label (ULift Unit) (ULift Unit)) where
+  default := Sum.inr <| Hyperspace.singleton <| ⟨ Inhabited.default, Later.next (ULift.up ()) ⟩
 
 noncomputable instance : OFunctorContractive (ProcF Value Label) := inferInstance
 
@@ -32,81 +33,114 @@ noncomputable def fold : Proc1 Value Label -n> Proc Value Label :=
 noncomputable def unfold : Proc Value Label -n> Proc1 Value Label :=
   OFunctor.Fix.unfold (F := ProcF _ _)
 
-theorem fold_unfold (x : Proc Value Label) : fold Value Label (unfold Value Label x) = x :=
+theorem fold_unfold (x : Proc Value Label) : fold _ _ (unfold _ _ x) = x :=
   OFunctor.Fix.fold_unfold (F := ProcF _ _) x
 
-theorem unfold_fold (x : Proc1 Value Label) : unfold Value Label (fold Value Label x) = x :=
+theorem unfold_fold (x : Proc1 Value Label) : unfold _ _ (fold _ _ x) = x :=
   OFunctor.Fix.unfold_fold (F := ProcF _ _) x
 
-section InitialFinal
+/- fold : F D → D, unfold : D → F D
 
+   F-algebra. A morphism g : F X → X
+   F-algebra homomorphism
+   (D, fold) is the initial algebra
+
+   F-coalgebra. A morphism f : X → F X
+   F-coalgebra homomorphism
+   (D, unfold) is the final coalgebra
+
+   We are only interested in non-empty objects.
+-/
+section InitialFinal
 variable (X : Type) [COFE X]
 
-/-- mix [f] once into the coalgebra homomorphism [h = f ∘ Fh ∘ unfold] -/
-noncomputable def mix_alg (f : ProcF Value Label X X -n> X) (h : Proc Value Label -n> X) : (Proc Value Label -n> X) :=
-  f.comp <| (OFunctor.map (F := ProcF _ _) h h).comp <| unfold _ _
+/-- mix [g] once into the coalgebra homomorphism [h = fold ∘ Fh ∘ f] -/
+noncomputable abbrev mix_coalg (g : X -n> ProcF Value Label X X) (k : X -n> Proc Value Label) : (X -n> Proc Value Label) :=
+  (fold _ _).comp <| (OFunctor.map (F := ProcF _ _) k k).comp <| g
 
-/-- mix [f] once into the coalgebra homomorphism [h = fold ∘ Fh ∘ f] -/
-noncomputable def mix_coalg (f : X -n> ProcF Value Label X X) (h : X -n> Proc Value Label) : (X -n> Proc Value Label) :=
-  (fold _ _).comp <| (OFunctor.map (F := ProcF _ _) h h).comp <| f
+instance (g : X -n> ProcF Value Label X X) :
+    Contractive (mix_coalg _ _ _ g) where
+  distLater_dist H x := (fold _ _).ne.ne (OFunctorContractive.map_distLater (F := ProcF _ _) H H (g x))
+
+/-- The unique coalgebra homomorphism (X, g) → (D, unfold) -/
+noncomputable abbrev final_homo (g : X -n> ProcF Value Label X X) : X -n> Proc Value Label :=
+  fixpoint (mix_coalg _ _ _ g)
+
+/-- [k = mix g k = fold ∘ Fk ∘ g] -/
+theorem final_homo_unfold (g : X -n> ProcF Value Label X X) :
+  have k := final_homo _ _ _ g;
+  k = mix_coalg  _ _ _ g k
+  := fixpoint_unfold (mix_coalg _ _ _ g).toContractiveHom
+
+/-- commuting square of the final homomorphism. unfold ∘ k = Fk ∘ g -/
+theorem final_homo_square (g : X -n> ProcF Value Label X X) :
+  have k := final_homo _ _ _ g;
+  have Fk := OFunctor.map (F := ProcF _ _) k k;
+  (unfold _ _).comp k = Fk.comp g := by
+    intro k Fk
+    ext x
+    have H : k = (fold _ _).comp (Fk.comp g) := by apply final_homo_unfold
+    rw [H]
+    simp
+    rw [unfold_fold]
+
+/-- [fixpoint (mix g)] is the unique homomorphism [g → unfold] -/
+theorem final_homo_unique (g : X -n> ProcF Value Label X X) (k : X -n> Proc Value Label)
+  (H : have Fk := OFunctor.map (F := ProcF _ _) k k; (unfold _ _).comp k = Fk.comp g) :
+  k = final_homo _ _ _ g := by
+    apply fixpoint_unique (f := (mix_coalg _ _ _ g).toContractiveHom)
+    ext x
+    simp
+    have Hx : ((unfold _ _).comp k) x = ((OFunctor.map (F := ProcF _ _) k k).comp g) x := by rw [H]
+    simp at Hx
+    rw [← fold_unfold _ _ (k x), Hx]
+
+
+/-- mix [f] once into the algebra homomorphism [h = f ∘ Fh ∘ unfold] -/
+noncomputable abbrev mix_alg (f : ProcF Value Label X X -n> X) (h : Proc Value Label -n> X) : (Proc Value Label -n> X) :=
+  f.comp <| (OFunctor.map (F := ProcF _ _) h h).comp <| unfold _ _
 
 instance (f : ProcF Value Label X X -n> X) :
     Contractive (mix_alg _ _ _ f) where
   distLater_dist H x := f.ne.ne (OFunctorContractive.map_distLater (F := ProcF _ _) H H (unfold _ _ x))
 
-instance (f : X -n> ProcF Value Label X X) :
-    Contractive (mix_coalg _ _ _ f) where
-  distLater_dist H x := (fold _ _).ne.ne (OFunctorContractive.map_distLater (F := ProcF _ _) H H (f x))
+variable [Inhabited X]
 
-/--
-error: failed to synthesize instance of type class
-  Inhabited (Proc Value Label -n> X)
-
-Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
--/
-#guard_msgs in
-/-- The unique algebra homomorphism for [f]: fix (mix f) -/
-noncomputable def init_homo (f : ProcF Value Label X X -n> X) : Proc Value Label -n> X :=
+/-- The unique algebra homomorphism (D, fold) → (X, f) -/
+noncomputable abbrev init_homo (f : ProcF Value Label X X -n> X) : Proc Value Label -n> X :=
   fixpoint (mix_alg _ _ _ f)
 
-/-- The unique coalgebra homomorphism for [f]: fix (mix f) -/
-noncomputable def final_homo (f : X -n> ProcF Value Label X X) : X -n> Proc Value Label :=
-  fixpoint (mix_coalg _ _ _ f)
+/-- [h = mix f h = f ∘ Fh ∘ unfold] -/
+theorem init_homo_unfold (f : ProcF Value Label X X -n> X) :
+  have h := init_homo _ _ _ f;
+  h = mix_alg _ _ _ f h
+  := fixpoint_unfold (mix_alg _ _ _ f).toContractiveHom
 
-/-- h = mix f h = fold ∘ Fh ∘ f -/
-theorem final_homo_unfold (f : X -n> ProcF Value Label X X) :
-    let h := final_homo _ _ _ f;
-    h = ((fold _ _).comp <| (OFunctor.map (F := ProcF _ _) h h).comp <| f) := by
-  unfold final_homo
-  exact fixpoint_unfold (mix_coalg _ _ _ f).toContractiveHom
+/-- commuting square of the initial homomorphism. h ∘ fold = f ∘ Fh -/
+theorem init_homo_square (f : ProcF Value Label X X -n> X) :
+  have h := init_homo _ _ _ f;
+  have Fh := OFunctor.map (F := ProcF _ _) h h;
+  h.comp (fold _ _) = f.comp Fh := by
+    intro h Fh
+    ext x
+    have H : h = f.comp (Fh.comp (unfold _ _)) := by apply init_homo_unfold
+    rw [H]
+    simp
+    rw [unfold_fold]
 
-/-- commuting square of the final homomorphism. unfold ∘ h = Fh ∘ f -/
-theorem final_homo_square (f : X -n> ProcF Value Label X X) :
-    let h := final_homo _ _ _ f;
-    (unfold _ _).comp h =
-      (OFunctor.map (F := ProcF _ _) h h).comp f := by
-  ext x
-  let h := final_homo _ _ _ f
-  have hx := congrArg (fun k : X -n> Proc Value Label => k x)
-    (final_homo_unfold _ _ _ f)
-  change unfold _ _ (h x) =
-    OFunctor.map (F := ProcF _ _) h h (f x)
-  rw [hx]
-  exact unfold_fold _ _ _
-
-/-- fixpoint (mix f) is the unique homomorphism to the final coalgebra -/
-theorem final_homo_unique (f : X -n> ProcF Value Label X X) (h : X -n> Proc Value Label)
-    (H : (unfold _ _).comp h = (OFunctor.map (F := ProcF _ _) h h).comp f) :
-    h = final_homo _ _ _ f := by
-  apply fixpoint_unique (f := (mix_coalg _ _ _ f).toContractiveHom)
-  ext x
-  have Hx : unfold _ _ (h x) =
-      OFunctor.map (F := ProcF _ _) h h (f x) := by
-    have := congrArg (fun k => k x) H
-    simpa using this
-  change h x = fold Value Label
-    (COFE.OFunctor.map (F := ProcF Value Label) h h (f x))
-  rw [← fold_unfold _ _ (h x), Hx]
+/-- [fixpoint (mix f)] is the unique homomorphism [fold → f] -/
+theorem init_homo_unique (f : ProcF Value Label X X -n> X) (h : Proc Value Label -n> X)
+  (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.comp (fold _ _) = f.comp Fh) :
+  h = init_homo _ _ _ f := by
+    apply fixpoint_unique (f := (mix_alg _ _ _ f).toContractiveHom)
+    ext x
+    rw [← fold_unfold _ _ x]
+    generalize (unfold _ _ x) = y
+    simp
+    let Fh := (OFunctor.map (F := ProcF Value Label) h h);
+    have Hy : (h.comp (fold _ _)) y = (f.comp Fh) y := by rw [H]
+    simp at Hy
+    rw [Hy, unfold_fold]
 
 end InitialFinal
 
@@ -114,7 +148,7 @@ section TraceSemantics
 
 /-- `Step p a q`: the process `p` may take a step labelled `a` to the process `q`. -/
 def Step (p : Proc Value Label) (a : Label) (q : Proc Value Label) : Prop :=
-  ∃ s : Hyperspace (Label × Later (Proc Value Label)),
+  ∃ s ,
     unfold Value Label p = Sum.inr s ∧ (a, Later.next q) ∈ s
 
 /-- Nondeterministic trace semantics: `Runs p labs q` means that `q` is a possible
@@ -190,6 +224,8 @@ noncomputable def wait (a : Label) : Nat → Value → Proc Value Label
 /-- No state is needed, so we use the trivial resource functor. -/
 abbrev GF : BundledGFunctors := BundledGFunctors.default
 
+/- TODO:: record the transition labels prefix and test it after transition -/
+
 /-- The guarded functional defining the weakest precondition.  A value satisfies the
 postcondition, and every possible step must satisfy the precondition of its target. -/
 noncomputable def wpa_pre (P : Value → IProp GF) (wp : Proc Value Label → IProp GF)
@@ -214,17 +250,17 @@ instance wpa_pre_contractive (P : Value → IProp GF) :
         (fun m hm => H m hm q.car)
 
 /-- The weakest precondition: if a run of `p` ends in a value `v`, then `P v` holds. -/
-noncomputable def wpa {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+noncomputable def wpa {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpa_pre (Value := Value) (Label := Label) P) p
 
 /-- The weakest precondition specialized to a pure postcondition. -/
-noncomputable abbrev wpaPure {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+noncomputable abbrev wpaPure {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
   wpa p (fun v => iprop(⌜P v⌝))
 
 /-- Pure satisfaction of a weakest precondition. -/
-abbrev satisfiesA {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+abbrev satisfiesA {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → Prop) : Prop :=
   ⊢ wpaPure p P
 
@@ -368,17 +404,17 @@ instance wpe_pre_contractive (P : Value → IProp GF) :
         (fun m hm => H m hm q.car)
 
 /-- Existential weakest precondition: some run of `p` terminates in a value satisfying `P`. -/
-noncomputable def wpe {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+noncomputable def wpe {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpe_pre (Value := Value) (Label := Label) P) p
 
 /-- The existential weakest precondition specialized to a pure postcondition. -/
-noncomputable abbrev wpePure {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+noncomputable abbrev wpePure {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
   wpe p (fun v => iprop(⌜P v⌝))
 
 /-- Pure satisfaction of an existential weakest precondition. -/
-abbrev satisfiesE {Value Label : Type} [COFE Value] [Inhabited Value] [COFE Label]
+abbrev satisfiesE {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
     (p : Proc Value Label) (P : Value → Prop) : Prop :=
   ⊢ wpePure p P
 
