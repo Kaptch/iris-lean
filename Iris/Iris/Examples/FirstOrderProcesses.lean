@@ -52,29 +52,30 @@ theorem unfold_fold (x : Proc1 Value Label) : unfold _ _ (fold _ _ x) = x :=
    We are only interested in non-empty objects.
 -/
 section InitialFinal
-variable (X : Type) [COFE X]
+variable {X : Type} [COFE X]
+variable (f : ProcF Value Label X X -n> X) (g : X -n> ProcF Value Label X X)
+variable (h : Proc Value Label -n> X) (k : X -n> Proc Value Label) 
 
 /-- mix [g] once into the coalgebra homomorphism [h = fold ∘ Fh ∘ f] -/
-noncomputable abbrev mix_coalg (g : X -n> ProcF Value Label X X) (k : X -n> Proc Value Label) : (X -n> Proc Value Label) :=
+noncomputable abbrev mix_coalg : X -n> Proc Value Label :=
   (fold _ _).comp <| (OFunctor.map (F := ProcF _ _) k k).comp <| g
 
-instance (g : X -n> ProcF Value Label X X) :
-    Contractive (mix_coalg _ _ _ g) where
+instance : Contractive (mix_coalg _ _ g) where
   distLater_dist H x := (fold _ _).ne.ne (OFunctorContractive.map_distLater (F := ProcF _ _) H H (g x))
 
 /-- The unique coalgebra homomorphism (X, g) → (D, unfold) -/
-noncomputable abbrev final_homo (g : X -n> ProcF Value Label X X) : X -n> Proc Value Label :=
-  fixpoint (mix_coalg _ _ _ g)
+noncomputable abbrev final_homo : X -n> Proc Value Label :=
+  fixpoint (mix_coalg _ _ g)
 
 /-- [k = mix g k = fold ∘ Fk ∘ g] -/
-theorem final_homo_unfold (g : X -n> ProcF Value Label X X) :
-  have k := final_homo _ _ _ g;
-  k = mix_coalg  _ _ _ g k
-  := fixpoint_unfold (mix_coalg _ _ _ g).toContractiveHom
+theorem final_homo_unfold :
+  have k := final_homo _ _ g;
+  k = mix_coalg  _ _ g k
+  := fixpoint_unfold (mix_coalg _ _ g).toContractiveHom
 
 /-- commuting square of the final homomorphism. unfold ∘ k = Fk ∘ g -/
-theorem final_homo_square (g : X -n> ProcF Value Label X X) :
-  have k := final_homo _ _ _ g;
+theorem final_homo_square :
+  have k := final_homo _ _ g;
   have Fk := OFunctor.map (F := ProcF _ _) k k;
   (unfold _ _).comp k = Fk.comp g := by
     intro k Fk
@@ -85,10 +86,9 @@ theorem final_homo_square (g : X -n> ProcF Value Label X X) :
     rw [unfold_fold]
 
 /-- [fixpoint (mix g)] is the unique homomorphism [g → unfold] -/
-theorem final_homo_unique (g : X -n> ProcF Value Label X X) (k : X -n> Proc Value Label)
-  (H : have Fk := OFunctor.map (F := ProcF _ _) k k; (unfold _ _).comp k = Fk.comp g) :
-  k = final_homo _ _ _ g := by
-    apply fixpoint_unique (f := (mix_coalg _ _ _ g).toContractiveHom)
+theorem final_homo_unique (H : have Fk := OFunctor.map (F := ProcF _ _) k k; (unfold _ _).comp k = Fk.comp g) :
+  k = final_homo _ _ g := by
+    apply fixpoint_unique (f := (mix_coalg _ _ g).toContractiveHom)
     ext x
     simp
     have Hx : ((unfold _ _).comp k) x = ((OFunctor.map (F := ProcF _ _) k k).comp g) x := by rw [H]
@@ -97,28 +97,27 @@ theorem final_homo_unique (g : X -n> ProcF Value Label X X) (k : X -n> Proc Valu
 
 
 /-- mix [f] once into the algebra homomorphism [h = f ∘ Fh ∘ unfold] -/
-noncomputable abbrev mix_alg (f : ProcF Value Label X X -n> X) (h : Proc Value Label -n> X) : (Proc Value Label -n> X) :=
+noncomputable abbrev mix_alg : (Proc Value Label -n> X) :=
   f.comp <| (OFunctor.map (F := ProcF _ _) h h).comp <| unfold _ _
 
-instance (f : ProcF Value Label X X -n> X) :
-    Contractive (mix_alg _ _ _ f) where
+instance : Contractive (mix_alg _ _ f) where
   distLater_dist H x := f.ne.ne (OFunctorContractive.map_distLater (F := ProcF _ _) H H (unfold _ _ x))
 
 variable [Inhabited X]
 
 /-- The unique algebra homomorphism (D, fold) → (X, f) -/
-noncomputable abbrev init_homo (f : ProcF Value Label X X -n> X) : Proc Value Label -n> X :=
-  fixpoint (mix_alg _ _ _ f)
+noncomputable abbrev init_homo : Proc Value Label -n> X :=
+  fixpoint (mix_alg _ _ f)
 
 /-- [h = mix f h = f ∘ Fh ∘ unfold] -/
-theorem init_homo_unfold (f : ProcF Value Label X X -n> X) :
-  have h := init_homo _ _ _ f;
-  h = mix_alg _ _ _ f h
-  := fixpoint_unfold (mix_alg _ _ _ f).toContractiveHom
+theorem init_homo_unfold :
+  have h := init_homo _ _ f;
+  h = mix_alg _ _ f h
+  := fixpoint_unfold (mix_alg _ _ f).toContractiveHom
 
 /-- commuting square of the initial homomorphism. h ∘ fold = f ∘ Fh -/
-theorem init_homo_square (f : ProcF Value Label X X -n> X) :
-  have h := init_homo _ _ _ f;
+theorem init_homo_square :
+  have h := init_homo _ _ f;
   have Fh := OFunctor.map (F := ProcF _ _) h h;
   h.comp (fold _ _) = f.comp Fh := by
     intro h Fh
@@ -129,10 +128,9 @@ theorem init_homo_square (f : ProcF Value Label X X -n> X) :
     rw [unfold_fold]
 
 /-- [fixpoint (mix f)] is the unique homomorphism [fold → f] -/
-theorem init_homo_unique (f : ProcF Value Label X X -n> X) (h : Proc Value Label -n> X)
-  (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.comp (fold _ _) = f.comp Fh) :
-  h = init_homo _ _ _ f := by
-    apply fixpoint_unique (f := (mix_alg _ _ _ f).toContractiveHom)
+theorem init_homo_unique (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.comp (fold _ _) = f.comp Fh) :
+  h = init_homo _ _ f := by
+    apply fixpoint_unique (f := (mix_alg _ _ f).toContractiveHom)
     ext x
     rw [← fold_unfold _ _ x]
     generalize (unfold _ _ x) = y
