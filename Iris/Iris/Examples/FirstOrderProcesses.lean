@@ -41,6 +41,14 @@ theorem fold_unfold (x : Proc Value Label) : fold (unfold x) = x :=
 theorem unfold_fold (x : Proc1 Value Label) : unfold (fold x) = x :=
   OFunctor.Fix.unfold_fold (F := ProcF _ _) x
 
+theorem fold_inj {x y : Proc1 Value Label} (H : fold x = fold y) : x = y := by
+  rw [← unfold_fold x, ← unfold_fold y]
+  rw [H]
+
+theorem unfold_inj {x y : Proc Value Label} (H : unfold x = unfold y) : x = y := by
+  rw [← fold_unfold x, ← fold_unfold y]
+  rw [H]
+
 /- fold : F D → D, unfold : D → F D
 
    F-algebra. A morphism g : F X → X
@@ -142,6 +150,153 @@ theorem init_homo_unique (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.
 
 end InitialFinal
 
+/- This part is a formalization of section 4 of
+   On the foundations of final coalgebra semantics: non-well-founded sets, partial orders, metric spaces.
+   Daniele Turi and Jan Rutten. MSCS'98.
+-/
+section bisim
+
+variable {X : Type} [COFE X]
+variable (g1 : X -n> ProcF Value Label X X)
+variable {Y : Type} [COFE Y]
+variable (g2 : Y -n> ProcF Value Label Y Y)
+
+def halt x v := match g1 x with
+    | Sum.inl v' => v = v'
+    | Sum.inr _ => False
+
+def trans x a x' := match g1 x with
+    | Sum.inl _ => False
+    | Sum.inr s => (a, Later.next x') ∈ s
+
+def explicit_bisim (rel : X × Y → Prop) :=
+  ∀ p, rel p → have (x, y) := p
+    (∀ a x', trans g1 x a x' →
+      ∃ y', trans g2 y a y' ∧ rel (x', y'))
+    ∧ (∀ a y', trans g2 y a y' →
+      ∃ x', trans g1 x a x' ∧ rel (x', y'))
+    ∧ (∀ (v : Value), halt g1 x v → halt g2 y v)
+    ∧ (∀ (v : Value), halt g2 y v → halt g1 x v)
+
+def rel_proj1 (R : X × Y → Prop) : Subtype R -n> X
+  := ⟨ Prod.fst.comp Subtype.val, NonExpansive.comp inferInstance inferInstance ⟩
+def rel_proj2 (R : X × Y → Prop) : Subtype R -n> Y
+  := ⟨ Prod.snd.comp Subtype.val, NonExpansive.comp inferInstance inferInstance ⟩
+
+-- g₁ ∘ π₁ : R → X → F X
+-- g₂ ∘ π₂ : R → Y → F Y
+-- F π₁ ∘ step : R → F R → F X
+-- F π₂ ∘ step : R → F R → F Y
+def coalg_bisim {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)}
+  (gR : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R))
+  := have p1 := rel_proj1 R; have p2 := rel_proj2 R;
+  g1.comp p1 = (OFunctor.map (F := ProcF _ _) p1 p1).comp gR
+  ∧ g2.comp p2 = (OFunctor.map (F := ProcF _ _) p2 p2).comp gR
+
+def exp_bisim_gR {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)} (H : explicit_bisim g1 g2 R)
+  : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R) := by
+  constructor
+  case f =>
+    intro ⟨ ⟨ x, y ⟩, HR ⟩
+    obtain ⟨Ht1, ⟨Ht2, ⟨Hh1, Hh2⟩⟩⟩ := H (x, y) HR
+    rcases H1 : g1 x with v1 | s1
+    · have Halt1 : halt g1 x v1 := by unfold halt; rw [H1]
+      have Halt2 : halt g2 y v1 := Hh1 _ Halt1
+      exact Sum.inl v1
+    · apply Sum.inr
+      sorry
+  case ne => sorry
+
+-- TODO: co-algebra bisimulation and explicit bisimulation
+theorem explicit_bisim_is_coalg_bisim {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)} (H : explicit_bisim g1 g2 R)
+  : coalg_bisim g1 g2 (cofe := cofe) (exp_bisim_gR g1 g2 H)
+  := by sorry
+
+-- (x : X) and (y : Y) have identical behavior are identify by their image in the final co-algebra
+def final_eq (p : X × Y) : Prop := final_homo g1 p.1 = final_homo g2 p.2
+
+-- bisimilarity relation induced by equality in the final co-algebra
+def final_rel := Subtype (final_eq g1 g2)
+
+-- the equality relation on final semantics is limit preserving
+theorem final_eq_lim : LimitPreserving (final_eq g1 g2) := 
+  LimitPreserving.equiv
+    ((final_homo g1).comp ⟨Prod.fst, inferInstance⟩)
+    ((final_homo g2).comp ⟨Prod.snd, inferInstance⟩)
+
+instance final_rel_ofe : OFE (final_rel g1 g2) := inferInstanceAs (OFE (Subtype _))
+instance final_rel_cofe : IsCOFE (final_rel g1 g2) := sigCofe (final_eq_lim g1 g2)
+
+-- <a, <x',y'>> ∈ xR'y := <a,x'> ∈ g1(x) ∧ <a, y'> ∈ g2(y) ∧ x' R y'
+
+/- [x ∼ y] steps to:
+   (1) halting process: [v]
+   (2) can take [a] step: { (a, x' ∼ y') } where [x -a> x'], [y -a> y'], and [x' ∼ y']
+-/
+
+-- instance final_gR_ne : NonExpansive (final_gR_f g1 g2) := by sorry
+
+def final_gR : final_rel g1 g2 -n> ProcF Value Label (final_rel g1 g2) (final_rel g1 g2) := by
+  constructor
+  case f =>
+    intro ⟨ ⟨ x, y ⟩, H ⟩
+    replace H : final_homo g1 x = final_homo g2 y := H
+    conv at H => lhs; rw [final_homo_unfold]
+    conv at H => rhs; rw [final_homo_unfold]
+    simp at H
+    have H := fold_inj H
+    rcases H1 : g1 x with v1 | s1
+      <;> rcases H2 : g2 y with v2 | s2
+      <;> rw [H1, H2] at H
+      <;> simp [OFunctor.map, Sum.mapO] at H
+    · exact Sum.inl v1
+    · apply Sum.inr
+      -- FIXME: blocker: define product and subset comprehension for hyperspaces
+      sorry
+  case ne => sorry
+
+-- the final semantics equality is a co-algebraic bisimulation
+theorem final_gR_bisim : coalg_bisim g1 g2 (cofe := final_rel_cofe g1 g2) (final_gR g1 g2) := by sorry
+
+-- co-algebraic bisimulation implies final semantics equality
+theorem coalg_bisim_final_rel {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)}
+  (gR : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R))
+  (H : coalg_bisim g1 g2 gR)
+  : ∀ xy, R xy → final_eq g1 g2 xy := by
+    obtain ⟨ H1, H2 ⟩ := H
+    let g1r1 : Subtype R -n> Proc Value Label := (final_homo g1).comp (rel_proj1 R)
+    let g2r2 : Subtype R -n> Proc Value Label := (final_homo g2).comp (rel_proj2 R)
+
+    have H1 : g1r1 = final_homo gR := by
+      apply final_homo_unique
+      intro Fk
+      subst g1r1 Fk
+      ext z
+      simp
+      conv => lhs; rw [final_homo_unfold]; unfold mix_coalg; simp; rw [unfold_fold]
+      have H1 := congrFun (congrArg Hom.f H1) z; simp at H1
+      rw [H1]
+      rw [OFunctor.map_comp]
+      rcases (gR.f z) <;> simp [OFunctor.map]
+    have H2 : g2r2 = final_homo gR := by
+      apply final_homo_unique
+      intro Fk
+      subst g2r2 Fk
+      ext z
+      simp
+      conv => lhs; rw [final_homo_unfold]; unfold mix_coalg; simp; rw [unfold_fold]
+      have H2 := congrFun (congrArg Hom.f H2) z; simp at H2
+      rw [H2]
+      rw [OFunctor.map_comp]
+      rcases (gR.f z) <;> simp [OFunctor.map]
+
+    intro xy HR
+    let p : Subtype R := ⟨ xy, HR ⟩
+    change g1r1 p = g2r2 p
+    rw [H1, H2]
+
+end bisim
+
 section TraceSemantics
 
 /-- `Step p a q`: the process `p` may take a step labelled `a` to the process `q`. -/
@@ -158,46 +313,36 @@ def Runs : Proc Value Label → List Label → Proc Value Label → Prop
 def traces (p : Proc Value Label) (labs : List Label) : Proc Value Label → Prop :=
   fun q => Runs p labs q
 
-/-- A concrete path through the nondeterministic process, chosen classically.
-This is the `X → List Label → X` view of the trace semantics; `traces` retains all
-nondeterministic alternatives. -/
-noncomputable def trace (p : Proc Value Label) : List Label → Proc Value Label
-  | [] => p
-  | a :: rest => by
-      classical
-      exact if h : ∃ q, Step p a q then
-        trace (Classical.choose h) rest
-      else p
-
 end TraceSemantics
 
 section WeakestPre
 
-/-- Immediate termination with a value. -/
 noncomputable def stop (v : Value) : Proc Value Label :=
   fold (Sum.inl v)
 
-/-- Prefix a process with an action label. -/
-noncomputable def act (a : Label) (p : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Hyperspace.singleton (a, Later.next p)))
+noncomputable abbrev one_succ (a : Label) (p : Proc Value Label) :=
+  Hyperspace.singleton (a, Later.next p)
 
-/-- Nondeterministic choice: take action `a` and then continue either as `p` or as `q`.
-The two alternatives live in the hyperspace power domain. -/
-noncomputable def branch (a : Label) (p q : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Hyperspace.singleton (a, Later.next p) ∪ Hyperspace.singleton (a, Later.next q)))
+noncomputable def act (a : Label) (p : Proc Value Label) : Proc Value Label :=
+  fold (Sum.inr (one_succ a p))
+
+noncomputable def choose (a : Label) (p q : Proc Value Label) : Proc Value Label :=
+  fold (Sum.inr (one_succ a p ∪ one_succ a q))
+
+noncomputable def branch (a b : Label) (p q : Proc Value Label) : Proc Value Label :=
+  fold (Sum.inr (one_succ a p ∪ one_succ b q))
 
 /-- `act` is contractive: the recursive occurrence is guarded by `Later`. -/
 instance act_contractive (a : Label) :
     Contractive (act (Value := Value) a) where
   distLater_dist := by
     intro n p q H
-    have hLater : Later.next p ≡{n}≡ Later.next q := Contractive.distLater_dist H
-    have hpair : (a, Later.next p) ≡{n}≡ (a, Later.next q) :=
-      Prod.mk_ne.ne .rfl hLater
-    have hsing : Hyperspace.singleton (a, Later.next p) ≡{n}≡
-        Hyperspace.singleton (a, Later.next q) :=
-      Hyperspace.singleton_ne.ne hpair
-    exact fold.ne.ne (dist_inr hsing)
+    apply fold.ne.ne
+    apply dist_inr
+    apply Hyperspace.singleton_ne.ne
+    constructor
+    · exact Dist.rfl
+    · exact NextContractive.distLater_dist H
 
 /-- A process that loops forever, repeatedly performing action `a`. -/
 noncomputable def loop (a : Label) : Proc Value Label :=
@@ -215,8 +360,8 @@ noncomputable def wait (a : Label) : Nat → Value → Proc Value Label
 
 /-! ## Weakest precondition -/
 
-/-- No state is needed, so we use the trivial resource functor. -/
-abbrev GF : BundledGFunctors := BundledGFunctors.default
+variable {GF : BundledGFunctors}
+local bi (IProp GF)
 
 /- TODO:: record the transition labels prefix and test it after transition -/
 
@@ -244,19 +389,12 @@ instance wpa_pre_contractive (P : Value → IProp GF) :
         (fun m hm => H m hm q.car)
 
 /-- The weakest precondition: if a run of `p` ends in a value `v`, then `P v` holds. -/
-noncomputable def wpa {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
+noncomputable def wpa (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpa_pre P) p
 
 /-- The weakest precondition specialized to a pure postcondition. -/
-noncomputable abbrev wpaPure {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
+noncomputable abbrev wpaPure (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
   wpa p (fun v => iprop(⌜P v⌝))
-
-/-- Pure satisfaction of a weakest precondition. -/
-abbrev satisfiesA {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → Prop) : Prop :=
-  ⊢ wpaPure p P
 
 theorem wpa_unfold (p : Proc Value Label) (P : Value → IProp GF) :
     wpa p P = wpa_pre P (fun q => wpa q P) p := by
@@ -379,19 +517,12 @@ instance wpe_pre_contractive (P : Value → IProp GF) :
         (fun m hm => H m hm q.car)
 
 /-- Existential weakest precondition: some run of `p` terminates in a value satisfying `P`. -/
-noncomputable def wpe {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
+noncomputable def wpe (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpe_pre P) p
 
 /-- The existential weakest precondition specialized to a pure postcondition. -/
-noncomputable abbrev wpePure {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
+noncomputable abbrev wpePure (p : Proc Value Label) (P : Value → Prop) : IProp GF :=
   wpe p (fun v => iprop(⌜P v⌝))
-
-/-- Pure satisfaction of an existential weakest precondition. -/
-abbrev satisfiesE {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-    (p : Proc Value Label) (P : Value → Prop) : Prop :=
-  ⊢ wpePure p P
 
 theorem wpe_unfold (p : Proc Value Label) (P : Value → IProp GF) :
     wpe p P = wpe_pre P (fun q => wpe q P) p := by
@@ -488,8 +619,8 @@ theorem wpe_wait_of (a : Label) (k : Nat) (v : Value) (P : Value → Prop) (h : 
 
 /-- Safety of a binary branch requires safety of both branches. -/
 theorem wpa_branch_intro (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    (▷ wpa p P) ∗ (▷ wpa q P) ⊢ wpa (branch a p q) P := by
-  unfold branch
+    (▷ wpa p P) ∗ (▷ wpa q P) ⊢ wpa (choose a p q) P := by
+  unfold choose
   rw [wpa_fold_inr]
   iintro ⟨Hp, Hq⟩
   iintro %b %r %Hmem
@@ -511,8 +642,8 @@ theorem wpa_branch_intro (a : Label) (p q : Proc Value Label) (P : Value → IPr
 
 /-- Eliminating the left branch of a nondeterministic choice (safety). -/
 theorem wpa_branch_elim_left (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    wpa (branch a p q) P ⊢ ▷ wpa p P := by
-  unfold branch
+    wpa (choose a p q) P ⊢ ▷ wpa p P := by
+  unfold choose
   rw [wpa_fold_inr]
   iintro H
   have hmem : (a, Later.next p) ∈
@@ -526,8 +657,8 @@ theorem wpa_branch_elim_left (a : Label) (p q : Proc Value Label) (P : Value →
 
 /-- Eliminating the right branch of a nondeterministic choice (safety). -/
 theorem wpa_branch_elim_right (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    wpa (branch a p q) P ⊢ ▷ wpa q P := by
-  unfold branch
+    wpa (choose a p q) P ⊢ ▷ wpa q P := by
+  unfold choose
   rw [wpa_fold_inr]
   iintro H
   have hmem : (a, Later.next q) ∈
@@ -541,8 +672,8 @@ theorem wpa_branch_elim_right (a : Label) (p q : Proc Value Label) (P : Value �
 
 /-- Liveness of a branch can choose the left alternative. -/
 theorem wpe_branch_intro_left (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    ▷ wpe p P ⊢ wpe (branch a p q) P := by
-  unfold branch
+    ▷ wpe p P ⊢ wpe (choose a p q) P := by
+  unfold choose
   rw [wpe_fold_inr]
   iintro H
   iexists a, Later.next p
@@ -555,8 +686,8 @@ theorem wpe_branch_intro_left (a : Label) (p q : Proc Value Label) (P : Value �
 
 /-- Liveness of a branch can choose the right alternative. -/
 theorem wpe_branch_intro_right (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    ▷ wpe q P ⊢ wpe (branch a p q) P := by
-  unfold branch
+    ▷ wpe q P ⊢ wpe (choose a p q) P := by
+  unfold choose
   rw [wpe_fold_inr]
   iintro H
   iexists a, Later.next q
@@ -569,8 +700,8 @@ theorem wpe_branch_intro_right (a : Label) (p q : Proc Value Label) (P : Value �
 
 /-- Any terminating run of a branch goes through one of the two alternatives. -/
 theorem wpe_branch_elim (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
-    wpe (branch a p q) P ⊢ (▷ wpe p P) ∨ (▷ wpe q P) := by
-  unfold branch
+    wpe (choose a p q) P ⊢ (▷ wpe p P) ∨ (▷ wpe q P) := by
+  unfold choose
   rw [wpe_fold_inr]
   iintro ⟨%b, %r, %Hmem, Hrec⟩
   rcases (Hyperspace.mem_union _ _ _).mp Hmem with Hmem | Hmem
