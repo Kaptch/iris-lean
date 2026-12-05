@@ -173,7 +173,7 @@ private theorem mem_anti {a : α} {s : Hyperspace α} {n : Nat} :
     obtain ⟨b', hb', hbb'⟩ := Agree.exists_mem_of_dist hcauchy hb
     exact ⟨b', hb', (hab.le (Nat.le_succ n)).trans hbb'⟩
 
-private theorem mem_antitone {a : α} {s : Hyperspace α} {n m : Nat} (h : n ≤ m) :
+theorem mem_antitone {a : α} {s : Hyperspace α} {n m : Nat} (h : n ≤ m) :
     mem a s m → mem a s n := by
   induction h with
   | refl => exact id
