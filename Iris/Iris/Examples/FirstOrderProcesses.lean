@@ -4,10 +4,21 @@ module
 public import Iris.Algebra.COFESolver
 public import Iris.Algebra.Hyperspace
 public import Iris.Instances.IProp
+public import Iris.BI.DerivedLaws
 
 @[expose] public section
 
 open Iris BI OFE COFE
+
+-- TODO: the instance to OFE.lean
+namespace Iris.OFE
+
+/-- Postcomposition by a fixed OFE morphism is non-expansive. -/
+instance Hom.comp_ne [OFE α] [OFE β] [OFE γ] (g : β -n> γ) :
+    NonExpansive (g.comp : (α -n> β) → α -n> γ) where
+  ne _ _ _ h x := g.ne.ne (h x)
+
+end Iris.OFE
 
 namespace Iris.Examples.FirstOrderProcesses
 
@@ -103,6 +114,29 @@ theorem final_homo_unique (H : have Fk := OFunctor.map (F := ProcF _ _) k k; unf
     simp at Hx
     rw [← fold_unfold (k x), Hx]
 
+private theorem final_homo_uniqueI' [Sbi PROP] :
+  k ≡ mix_coalg g k ⊢@{PROP} k ≡ final_homo g := by
+    iloeb as IH
+    iintro #H
+    irewrite [H]
+    { exact (internalEq.ne_l _) }
+    conv => rhs; rw [final_homo_unfold g]
+    iapply f_equivI_contractive (mix_coalg g)
+    inext
+    iapply IH $$ H
+
+/-- A map into the final coalgebra that commutes internally agrees with the final homomorphism. -/
+theorem final_homo_uniqueI [Sbi PROP] :
+  unfold.comp k ≡ (OFunctor.map (F := ProcF _ _) k k).comp g ⊢@{PROP} k ≡ final_homo g := by
+  iintro #Hsquare
+  iapply final_homo_uniqueI'
+  iunfold mix_coalg
+  irewrite [← Hsquare]
+  { exact (internalEq.ne_r _).comp (Hom.comp_ne _) }
+  ipureintro
+  symm
+  ext x
+  apply fold_unfold
 
 /-- mix [f] once into the algebra homomorphism [h = f ∘ Fh ∘ unfold] -/
 noncomputable abbrev mix_alg : (Proc Value Label -n> X) :=
@@ -150,6 +184,226 @@ theorem init_homo_unique (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.
 
 end InitialFinal
 
+-- TODO: lemmas move to Hyperspace.lean
+section HyperspaceMembership
+
+scoped notation:50 x " ∈{" n "} " s:51 => Hyperspace.mem x s n
+
+/-- y ∈ₙ map f s ↔ ∃ x ∈ₙ s ∧ y ≡ₙ f x  -/
+theorem Hyperspace.mem_map [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {n : Nat} {y : B} :
+  y ∈{n} Hyperspace.map f s → ∃ x, x ∈{n} s ∧ y ≡{n}≡ f x := by
+    intro H
+    induction s using Completion.ind with
+    | mk s =>
+      simp [Hyperspace.map_mk, Hyperspace.mem_mk, Hyperspace.agreeHom] at *
+      obtain ⟨ b, Hmem, Hby ⟩ := H
+      generalize s.chain n = a at *
+      induction a using Agree.ind with
+      | mk ag =>
+        simp at Hmem
+        obtain ⟨a, Hmem, rfl⟩ := Hmem
+        exists a
+        constructor
+        · exists a
+        · assumption
+
+/-- x ∈ₙ s → f x ∈ₙ map f s -/
+theorem Hyperspace.map_mem [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {n : Nat} {x : A} :
+  x ∈{n} s → f x ∈{n} Hyperspace.map f s := by
+    intro H
+    induction s using Completion.ind with
+    | mk s =>
+      simp [Hyperspace.map_mk, Hyperspace.mem_mk, Hyperspace.agreeHom] at *
+      obtain ⟨ b, Hmem, Hby ⟩ := H
+      generalize s.chain n = a at *
+      induction a using Agree.ind with
+      | mk ag =>
+        exists f b
+        simp [Agree.map_mk, Agree.mem_mk]
+        constructor
+        · exists b
+        · apply f.ne.ne
+          assumption
+
+-- TODO: place this lemma into Chain.lean
+theorem completion_of_chain_dist [OFE A] {s t : Chain A} {n : Nat} :
+  Completion.mk s ≡{n}≡ Completion.mk t ↔ s n ≡{n}≡ t n := by
+    constructor
+    · intro h
+      exact h n (Nat.le_refl _)
+    · intro h m hm
+      calc
+        s m ≡{m}≡ s n := (s.cauchy hm).symm
+        _ ≡{m}≡ t n := h.le hm
+        _ ≡{m}≡ t m := t.cauchy hm
+
+/-- s ≡ₙ t ↔ (∀ x ∈ s, ∃ y ∈ t, x ≡ₙ y) ∧ (∀ y ∈ t, ∃ x ∈ s, x ≡ₙ y) -/
+theorem Hyperspace.dist_iff_mem2 [OFE A] {s t : Hyperspace A} {n : Nat} :
+    s ≡{n}≡ t ↔
+      (∀ x, x ∈{n} s → ∃ y, y ∈{n} t ∧ x ≡{n}≡ y) ∧
+      (∀ y, y ∈{n} t → ∃ x, x ∈{n} s ∧ x ≡{n}≡ y) := by
+  induction s, t using Completion.ind₂ with
+  | mk s t =>
+    rw [completion_of_chain_dist]
+    simp only [Hyperspace.mem_mk]
+    generalize s n = sn
+    generalize t n = tn
+    constructor
+    · intro h
+      constructor
+      · rintro x ⟨a, ha, hxa⟩
+        obtain ⟨b, hb, hab⟩ := Agree.exists_mem_of_dist h ha
+        exact ⟨b, ⟨b, hb, .rfl⟩, hxa.trans hab⟩
+      · rintro y ⟨b, hb, hyb⟩
+        obtain ⟨a, ha, hba⟩ := Agree.exists_mem_of_dist h.symm hb
+        exact ⟨a, ⟨a, ha, .rfl⟩, (hyb.trans hba).symm⟩
+    · intro ⟨hst, hts⟩
+      induction sn, tn using Agree.ind₂ with
+      | _ a b =>
+        simp only [Agree.mem_mk] at hst hts
+        constructor
+        · intro x hx
+          obtain ⟨y, ⟨z, hz, hyz⟩, hxy⟩ := hst x ⟨x, hx, .rfl⟩
+          exact ⟨z, hz, hxy.trans hyz⟩
+        · intro y hy
+          obtain ⟨x, ⟨z, hz, hxz⟩, hxy⟩ := hts y ⟨y, hy, .rfl⟩
+          exact ⟨z, hz, hxz.symm.trans hxy⟩
+
+def internalMem [OFE A] (a : A) (s : Hyperspace A) : SiProp where
+  holds := Hyperspace.mem a s
+  closed := flip Hyperspace.mem_antitone
+
+@[simp] theorem internalMem_holds [OFE A] {a : A} {s : Hyperspace A} {n : Nat} :
+    (internalMem a s).holds n ↔ Hyperspace.mem a s n := .rfl
+
+instance internalMem_ne2 [OFE A] : NonExpansive₂ (internalMem (A := A)) where
+  ne n a b hab s t hst m hle := by
+    simp [internalMem_holds]
+    induction s, t using Completion.ind₂ with
+    | mk s t =>
+      simp only [Hyperspace.mem_mk]
+      replace hst := Completion.dist_mk.mp hst m hle
+      replace hab := hab.le hle
+      constructor
+      · rintro ⟨x, hx, hax⟩
+        obtain ⟨y, hy, hxy⟩ := Agree.exists_mem_of_dist hst hx
+        obtain hby := hab.symm.trans (hax.trans hxy)
+        exact ⟨y, hy, hby⟩
+      · rintro ⟨y, hy, hby⟩
+        obtain ⟨x, hx, hyx⟩ := Agree.exists_mem_of_dist hst.symm hy
+        obtain hax := hab.trans (hby.trans hyx)
+        exact ⟨x, hx, hax⟩
+
+def internalMem' [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) : PROP
+  := siPure (internalMem a s)
+
+instance internalMem'_persistent [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) :
+    Persistent (internalMem' (PROP := PROP) a s) := by
+  unfold internalMem'
+  infer_instance
+
+instance internalMem'_absorbing [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) :
+    Absorbing (internalMem' (PROP := PROP) a s) := by
+  unfold internalMem'
+  infer_instance
+
+instance internalMem'_ne2 [Sbi PROP] [OFE A]
+  : NonExpansive₂ (internalMem' (A := A) (PROP := PROP)) where
+  ne _ _ _ h₁ _ _ h₂ := Sbi.siPure_ne.ne (internalMem_ne2.ne h₁ h₂)
+
+macro_rules
+  | `(iprop($x ∈%$tk $s)) => ``($(wrapIprop tk ``internalMem') $x $s)
+
+theorem mem_mapI [Sbi PROP] [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {y : B} :
+    y ∈ Hyperspace.map f s ⊢@{PROP} ∃ x, x ∈ s ∗ y ≡ f x := by
+  simp only [internalMem']
+  sbi_unfold
+  exact fun _ => Hyperspace.mem_map
+
+theorem map_memI [Sbi PROP] [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {x : A} :
+    x ∈ s ⊢@{PROP} f x ∈ Hyperspace.map f s := by
+  simp only [internalMem']
+  sbi_unfold
+  exact fun _ => Hyperspace.map_mem
+
+theorem dist_iff_mem2I [Sbi PROP] [OFE A] {s t : Hyperspace A} :
+    s ≡ t ⊣⊢@{PROP} (∀ x, x ∈ s → ∃ y, y ∈ t ∧ x ≡ y) ∧ (∀ y, y ∈ t → ∃ x, x ∈ s ∧ x ≡ y) := by
+  simp only [internalMem']
+  sbi_unfold
+  intro n
+  constructor
+  · intro h
+    exact ⟨fun x _ hm hx => (Hyperspace.dist_iff_mem2.mp (h.le hm)).1 x hx,
+      fun y _ hm hy => (Hyperspace.dist_iff_mem2.mp (h.le hm)).2 y hy⟩
+  · rintro ⟨hst, hts⟩
+    exact Hyperspace.dist_iff_mem2.mpr ⟨fun x => hst x n .refl, fun y => hts y n .refl⟩
+
+end HyperspaceMembership
+
+section InternalHaltTrans
+
+variable {X : Type} [COFE X]
+variable (g : X -n> ProcF Value Label X X)
+variable [Sbi PROP] [BILaterContractive PROP]
+
+def halt (x : X) (v : Value) : PROP := iprop(g x ≡ Sum.inl v)
+
+instance halt_persistent x v :
+    Persistent (halt (PROP := PROP) g x v) := by
+      unfold halt
+      infer_instance
+
+instance halt_absorbing x v :
+    Absorbing (halt (PROP := PROP) g x v) := by
+      unfold halt
+      infer_instance
+
+instance halt_ne2 : NonExpansive₂ (halt g : X → Value → PROP) where
+  ne _ _ _ hx _ _ hv := by
+    refine NonExpansive₂.ne (f := internalEq) ?_ ?_
+    · exact g.ne.ne hx
+    · exact dist_inl hv
+
+def trans (x : X) (a : Label) (x' : Later X) : PROP := iprop(
+  match g x with
+  | Sum.inl _ => False
+  | Sum.inr s => (a, x') ∈ s)
+
+instance trans_persistent x a x' :
+    Persistent (trans (PROP := PROP) g x a x') := by
+  unfold trans
+  split <;> infer_instance
+
+instance trans_absorbing x a x' :
+    Absorbing (trans (PROP := PROP) g x a x') := by
+  unfold trans
+  split <;> infer_instance
+
+instance trans_ne3 : NonExpansive₃ (trans g : X → Label → Later X → PROP) where
+  ne n x1 x2 hx a1 a2 ha x'1 x'2 hx' := by
+    unfold trans
+    have hgx : g x1 ≡{n}≡ g x2 := g.ne.ne hx
+    rcases H1 : g x1 with v1 | s1
+      <;> rcases H2 : g x2 with v2 | s2
+      <;> simp
+      <;> rw [H1, H2] at hgx
+    · simp [OFE.Dist] at hgx
+    · simp [OFE.Dist] at hgx
+    · have Hs : s1 ≡{n}≡ s2 := dist_ext_right hgx
+      apply internalMem'_ne2.ne <;> trivial
+
+omit [Inhabited Label] [BILaterContractive PROP] in
+theorem halt_trans_contradict (x : X) (v : Value) (a : Label) (x' : Later X) :
+  ⊢@{PROP} halt g x v -∗ trans g x a x' -∗ False := by
+    iintro Hhalt Htrans
+    rcases h : g x with v | s
+    · isimp [trans, h] at Htrans
+      iexact Htrans
+    · isimp [halt, h] at Hhalt
+      iapply sum_equivI $$ Hhalt
+
+end InternalHaltTrans
+
 /- This part is a formalization of section 4 of
    On the foundations of final coalgebra semantics: non-well-founded sets, partial orders, metric spaces.
    Daniele Turi and Jan Rutten. MSCS'98.
@@ -161,139 +415,355 @@ variable (g1 : X -n> ProcF Value Label X X)
 variable {Y : Type} [COFE Y]
 variable (g2 : Y -n> ProcF Value Label Y Y)
 
-def halt x v := match g1 x with
-    | Sum.inl v' => v = v'
-    | Sum.inr _ => False
+variable [Sbi PROP] [BILaterContractive PROP]
 
-def trans x a x' := match g1 x with
-    | Sum.inl _ => False
-    | Sum.inr s => (a, Later.next x') ∈ s
+/-
+  [trans] and [halt] are presistent resources.
+  Use intuitionistic connectives whenever possible.
 
-def explicit_bisim (rel : X × Y → Prop) :=
-  ∀ p, rel p → have (x, y) := p
-    (∀ a x', trans g1 x a x' →
-      ∃ y', trans g2 y a y' ∧ rel (x', y'))
-    ∧ (∀ a y', trans g2 y a y' →
-      ∃ x', trans g1 x a x' ∧ rel (x', y'))
-    ∧ (∀ (v : Value), halt g1 x v → halt g2 y v)
-    ∧ (∀ (v : Value), halt g2 y v → halt g1 x v)
+  TODO: should we require R to give back persistent propositions
+-/
 
-def rel_proj1 (R : X × Y → Prop) : Subtype R -n> X
-  := ⟨ Prod.fst.comp Subtype.val, NonExpansive.comp inferInstance inferInstance ⟩
-def rel_proj2 (R : X × Y → Prop) : Subtype R -n> Y
-  := ⟨ Prod.snd.comp Subtype.val, NonExpansive.comp inferInstance inferInstance ⟩
+def IsBisimulation (R : X -n> Y -n> PROP) : PROP := iprop(
+  □ ∀ x y, R x y -∗
+      (∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
+    ∧ (∀ a y', trans g2 y a y' → ∃ x', trans g1 x a x' ∧ ▷ R x'.car y'.car)
+    ∧ (∀ v, halt g1 x v → halt g2 y v)
+    ∧ (∀ v, halt g2 y v → halt g1 x v))
+
+instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) where
+  ne n r1 r2 hr := by
+    simp [IsBisimulation]
+    refine intuitionistically_ne.ne ?_
+    refine forall_ne (fun x => forall_ne (fun y => ?_))
+    refine wand_ne.ne (hr x y) ?_
+    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+    · refine forall_ne (fun a => forall_ne (fun x' => ?_))
+      refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+      refine exists_ne (fun y' => ?_)
+      refine and_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+      apply later_ne.ne; apply hr
+    · refine forall_ne (fun a => forall_ne (fun y' => ?_))
+      refine imp_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+      refine exists_ne (fun x' => ?_)
+      refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+      apply later_ne.ne; apply hr
+    · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+      exact (halt_ne2 g1).ne .rfl .rfl
+      exact (halt_ne2 g2).ne .rfl .rfl
+    · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+      exact (halt_ne2 g2).ne .rfl .rfl
+      exact (halt_ne2 g1).ne .rfl .rfl
+
+instance IsBisimulation_persistent : Persistent (IsBisimulation (PROP := PROP) g1 g2 R) := by
+  unfold IsBisimulation
+  infer_instance
+
+instance IsBisimulation_affine : Affine (IsBisimulation (PROP := PROP) g1 g2 R) := by
+  unfold IsBisimulation
+  infer_instance
+
+instance IsBisimulation_intuitionistic : Intuitionistic (IsBisimulation (PROP := PROP) g1 g2 R) := by
+  unfold IsBisimulation
+  infer_instance
+
+def bisimilar.pre
+  (g1 : X -n> ProcF Value Label X X)
+  (g2 : Y -n> ProcF Value Label Y Y)
+  (R : X -n> Y -n> PROP) : X -n> Y -n> PROP := by
+    refine ⟨ fun x => ⟨ fun y => ?_, ⟨ ?ne1 ⟩ ⟩, ⟨ ?ne2 ⟩ ⟩
+    exact iprop((∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
+              ∧ (∀ a y', trans g2 y a y' → ∃ x', trans g1 x a x' ∧ ▷ R x'.car y'.car)
+              ∧ (∀ v, halt g1 x v → halt g2 y v)
+              ∧ (∀ v, halt g2 y v → halt g1 x v))
+    case ne1 =>
+      intro n y1 y2 Hy
+      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+      · refine forall_ne (fun a => forall_ne (fun x' => ?_))
+        refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+        refine exists_ne (fun y' => ?_)
+        refine and_ne.ne ((trans_ne3 g2).ne Hy .rfl .rfl) ?_
+        apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
+      · refine forall_ne (fun a => forall_ne (fun y' => ?_))
+        refine imp_ne.ne ((trans_ne3 g2).ne Hy .rfl .rfl) ?_
+        refine exists_ne (fun x' => ?_)
+        refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+        apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
+      · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+        exact (halt_ne2 g1).ne .rfl .rfl
+        exact (halt_ne2 g2).ne Hy .rfl
+      · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+        exact (halt_ne2 g2).ne Hy .rfl
+        exact (halt_ne2 g1).ne .rfl .rfl
+    case ne2 =>
+      intro n x1 x2 Hx y
+      simp
+      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+      · refine forall_ne (fun a => forall_ne (fun x' => ?_))
+        refine imp_ne.ne ((trans_ne3 g1).ne Hx .rfl .rfl) ?_
+        refine exists_ne (fun y' => ?_)
+        refine and_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+        apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
+      · refine forall_ne (fun a => forall_ne (fun y' => ?_))
+        refine imp_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+        refine exists_ne (fun x' => ?_)
+        refine and_ne.ne ((trans_ne3 g1).ne Hx .rfl .rfl) ?_
+        apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
+      · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+        exact (halt_ne2 g1).ne Hx .rfl
+        exact (halt_ne2 g2).ne .rfl .rfl
+      · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+        exact (halt_ne2 g2).ne .rfl .rfl
+        exact (halt_ne2 g1).ne Hx .rfl
+
+instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := PROP)) where
+  distLater_dist {n r1 r2} hr := by
+    intro x y
+    simp [pre]
+    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+    · refine forall_ne (fun a => forall_ne (fun x' => ?_))
+      refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+      refine exists_ne (fun y' => ?_)
+      refine and_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+      apply Contractive.distLater_dist (f := later)
+      intro m hle; apply hr m hle
+    · refine forall_ne (fun a => forall_ne (fun y' => ?_))
+      refine imp_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+      refine exists_ne (fun x' => ?_)
+      refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+      apply Contractive.distLater_dist (f := later)
+      intro m hle; apply hr m hle
+    · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+      exact (halt_ne2 g1).ne .rfl .rfl
+      exact (halt_ne2 g2).ne .rfl .rfl
+    · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
+      exact (halt_ne2 g2).ne .rfl .rfl
+      exact (halt_ne2 g1).ne .rfl .rfl
+
+def bisimilar : X -n> Y -n> PROP := fixpoint (bisimilar.pre g1 g2)
+
+omit [Inhabited Label] in
+theorem bisimilar_unfold (x : X) (y : Y) :
+  bisimilar g1 g2 x y ⊣⊢@{PROP} bisimilar.pre g1 g2 (bisimilar g1 g2) x y := by
+    rw [← BI.equiv_iff]
+    unfold bisimilar
+    have h := fixpoint_unfold (bisimilar.pre g1 g2 (PROP := PROP)).toContractiveHom
+    exact congrArg (fun R => R x y) h
+
+omit [Inhabited Label] in
+theorem bisimulation_entails_bisimilar (R : X -n> Y -n> PROP)
+  : IsBisimulation g1 g2 R ⊢ ∀ x y, R x y -∗ bisimilar g1 g2 x y := by
+    iloeb as IH
+    iintro #Hbi %x %y Hxy
+    ihave #Hand4 := Hbi
+    isimp [IsBisimulation] at Hand4
+    ispecialize Hand4 $$ %x %y Hxy
+    iapply bisimilar_unfold g1 g2 x y
+    isimp [bisimilar.pre]
+    repeat' isplit
+    · icases Hand4 with ⟨Htrans1, -⟩
+      iintro %a %x' #H1
+      icases Htrans1 $$ H1 with ⟨%y', Hstep⟩
+      iexists y'
+      isplit
+      · icases Hstep with ⟨$, -⟩
+      · icases Hstep with ⟨-, Hr⟩
+        inext
+        iapply IH $$ Hbi Hr
+    · icases Hand4 with ⟨-, Htrans2, -⟩
+      iintro %a %y' #H2
+      icases Htrans2 $$ H2 with ⟨%x', Hstep⟩
+      iexists x'
+      isplit
+      · icases Hstep with ⟨$, -⟩
+      · icases Hstep with ⟨-, Hr⟩
+        inext
+        iapply IH $$ Hbi Hr
+    · icases Hand4 with ⟨-, -, $, -⟩
+    · icases Hand4 with ⟨-, -, -, $⟩
+
+omit [Inhabited Label] in
+theorem bisimilar_is_bisimulation
+  : ⊢@{PROP} IsBisimulation g1 g2 (bisimilar g1 g2) := by
+    isimp [IsBisimulation]
+    iintro !> %x %y
+    iintro Hr
+    ihave Hr := (bisimilar_unfold g1 g2 x y).mp $$ Hr
+    isimp [bisimilar.pre] at Hr
+    repeat' isplit
+    · iintro %a %x' Htr1
+      icases Hr with ⟨Htrans1, -⟩
+      icases Htrans1 $$ Htr1 with ⟨%y', Htr2⟩
+      iexists y'
+      isplit
+      · icases Htr2 with ⟨$, -⟩
+      · icases Htr2 with ⟨-, $⟩
+    · iintro %a %y' Htr2
+      icases Hr with ⟨-, Htrans2, -⟩
+      icases Htrans2 $$ Htr2 with ⟨%x', Htr1⟩
+      iexists x'
+      isplit
+      · icases Htr1 with ⟨$, -⟩
+      · icases Htr1 with ⟨-, $⟩
+    · iintro %v Hv1
+      icases Hr with ⟨-, -, Hhalt1, -⟩
+      iapply Hhalt1 $$ Hv1
+    · iintro %v Hv2
+      icases Hr with ⟨-, -, -, Hhalt2⟩
+      iapply Hhalt2 $$ Hv2
+
+-- (x : X) and (y : Y) have identical behavior are identify by their image in the final co-algebra
+noncomputable def final_equal (x : X) (y : Y) : PROP := iprop(final_homo g1 x ≡ final_homo g2 y)
+
+instance final_equal_ne : NonExpansive₂ (final_equal (PROP := PROP) g1 g2) where
+  ne _ _ _ hx _ _ hy := by 
+    refine NonExpansive₂.ne (f := internalEq) ?_ ?_
+    · exact (final_homo g1).ne.ne hx
+    · exact (final_homo g2).ne.ne hy
+
+theorem bisimilar_final_equal :
+    ⊢@{PROP} ∀ x y, bisimilar g1 g2 x y -∗ final_equal g1 g2 x y := by
+  istart
+  iloeb as IH
+  iintro %x %y Hr
+  isimp [final_equal]
+  have H1 := final_homo_unfold g1
+  have H2 := final_homo_unfold g2
+  simp at H1 H2
+  ihave Hr := (bisimilar_unfold g1 g2 x y).mp $$ Hr
+  isimp [bisimilar.pre] at Hr
+  ieval (rewrite [H1, H2])
+  simp [mix_coalg]
+  rcases Hg1 : g1 x with v1 | s
+  · icases Hr with ⟨-, -, H, -⟩
+    ihave #Hh1 : halt g1 x v1 $$ []
+    { exact internalEq.of_equiv Hg1 }
+    ihave #Hh2 := H $$ %v1 Hh1
+    isimp [halt] at Hh2
+    irewrite [Hh2]
+    { exact (internalEq.ne_r _).comp (fold.comp _).ne }
+    exact internalEq.refl
+  · rcases Hg2 : g2 y with v2 | t
+    {
+      icases Hr with ⟨-, -, -, H⟩
+      ihave #Hh2 : halt g2 y v2 $$ []
+      { exact internalEq.of_equiv Hg2 }
+      ihave Hh1 := H $$ %v2 Hh2
+      isimp [halt, Hg1] at Hh1
+      iexfalso
+      iapply sum_equivI $$ Hh1
+    }
+    iapply internalEq.of_internalEquiv_ne
+    let f := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g1))
+    let g := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g2))
+    have laterEq_mapEq (a : Label) (x' : Later X) (y' : Later Y) :
+        ▷ final_equal g1 g2 x'.car y'.car ⊢@{PROP} f (a, x') ≡ g (a, y') := by
+      iintro H
+      iapply (prod_equivI _ _).mpr
+      isplit
+      · exact internalEq.refl
+      · isimp [f, g, Prod.mapO, laterMap]
+        iapply later_equivI_mpr
+        isimp [final_equal] at H
+        iexact H
+    isimp [trans, Hg1, Hg2] at Hr
+    ieval (change _ ⊢@{PROP} (Sum.inr (Hyperspace.map f s)) ≡ Sum.inr (Hyperspace.map g t))
+    iapply internalEq.of_internalEquiv_ne
+    iapply dist_iff_mem2I.mpr
+    isplit
+    · iintro %z #Hz
+      icases mem_mapI $$ Hz with ⟨%⟨a, x'⟩, #Hx, #Hzx⟩
+      icases Hr with ⟨Htrans, -⟩
+      icases Htrans $$ Hx with ⟨%y', Hstep⟩
+      iexists g (a, y')
+      isplit
+      · icases Hstep with ⟨Hy, -⟩
+        iapply map_memI $$ Hy
+      · icases Hstep with ⟨-, Hr⟩
+        iapply internalEq.trans (b := f (a, x'))
+        isplit
+        · iexact Hzx
+        · iapply laterEq_mapEq
+          inext
+          iapply IH $$ Hr
+    · iintro %z #Hz
+      icases mem_mapI $$ Hz with ⟨%⟨a, y'⟩, #Hy, #Hzy⟩
+      icases Hr with ⟨-, Htrans, -⟩
+      icases Htrans $$ Hy with ⟨%x', Hstep⟩
+      iexists f (a, x')
+      isplit
+      · icases Hstep with ⟨Hx, -⟩
+        iapply map_memI $$ Hx
+      · icases Hstep with ⟨-, Hr⟩
+        iapply internalEq.trans (b := g (a, y'))
+        isplit
+        · iapply laterEq_mapEq
+          inext
+          iapply IH $$ Hr
+        · iapply internalEq.symm $$ Hzy
 
 -- g₁ ∘ π₁ : R → X → F X
 -- g₂ ∘ π₂ : R → Y → F Y
 -- F π₁ ∘ step : R → F R → F X
 -- F π₂ ∘ step : R → F R → F Y
-def coalg_bisim {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)}
-  (gR : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R))
-  := have p1 := rel_proj1 R; have p2 := rel_proj2 R;
-  g1.comp p1 = (OFunctor.map (F := ProcF _ _) p1 p1).comp gR
-  ∧ g2.comp p2 = (OFunctor.map (F := ProcF _ _) p2 p2).comp gR
+noncomputable def coalgebraic_bisimulation {R} [COFE R] (p1 : R -n> X) (p2 : R -n> Y)
+  (gR : R -n> ProcF Value Label R R) : PROP := iprop(
+    g1.comp p1 ≡ (OFunctor.map (F := ProcF _ _) p1 p1).comp gR
+    ∗ g2.comp p2 ≡ (OFunctor.map (F := ProcF _ _) p2 p2).comp gR)
 
-def exp_bisim_gR {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)} (H : explicit_bisim g1 g2 R)
-  : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R) := by
-  constructor
-  case f =>
-    intro ⟨ ⟨ x, y ⟩, HR ⟩
-    obtain ⟨Ht1, ⟨Ht2, ⟨Hh1, Hh2⟩⟩⟩ := H (x, y) HR
-    rcases H1 : g1 x with v1 | s1
-    · have Halt1 : halt g1 x v1 := by unfold halt; rw [H1]
-      have Halt2 : halt g2 y v1 := Hh1 _ Halt1
-      exact Sum.inl v1
-    · apply Sum.inr
-      sorry
-  case ne => sorry
+-- FIXME: In general it is not possible to turn a bisimulation [R : X -n> Y -n> PROP] into a subobject of [R ⊆ X × Y].
+-- Example: [R x y] holds at step 0 but not step 1.
+-- Then we cannot determine whether [(x,y)] should be an element of [R].
+-- Remember, the carrier [{(x,y) ∣ R x y}] of an OFE must be a fixed type. It cannot be a step-index family.
 
--- TODO: co-algebra bisimulation and explicit bisimulation
-theorem explicit_bisim_is_coalg_bisim {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)} (H : explicit_bisim g1 g2 R)
-  : coalg_bisim g1 g2 (cofe := cofe) (exp_bisim_gR g1 g2 H)
-  := by sorry
+-- After the fix:
+-- the subobject {(x,y) ∣ final g1 x = final g2 y} is a co-algebra
+-- the subobject {(x,y) ∣ final g1 x = final g2 y} is a final co-algebra
 
--- (x : X) and (y : Y) have identical behavior are identify by their image in the final co-algebra
-def final_eq (p : X × Y) : Prop := final_homo g1 p.1 = final_homo g2 p.2
-
--- bisimilarity relation induced by equality in the final co-algebra
-def final_rel := Subtype (final_eq g1 g2)
-
--- the equality relation on final semantics is limit preserving
-theorem final_eq_lim : LimitPreserving (final_eq g1 g2) := 
-  LimitPreserving.equiv
-    ((final_homo g1).comp ⟨Prod.fst, inferInstance⟩)
-    ((final_homo g2).comp ⟨Prod.snd, inferInstance⟩)
-
-instance final_rel_ofe : OFE (final_rel g1 g2) := inferInstanceAs (OFE (Subtype _))
-instance final_rel_cofe : IsCOFE (final_rel g1 g2) := sigCofe (final_eq_lim g1 g2)
-
--- <a, <x',y'>> ∈ xR'y := <a,x'> ∈ g1(x) ∧ <a, y'> ∈ g2(y) ∧ x' R y'
-
-/- [x ∼ y] steps to:
-   (1) halting process: [v]
-   (2) can take [a] step: { (a, x' ∼ y') } where [x -a> x'], [y -a> y'], and [x' ∼ y']
--/
-
--- instance final_gR_ne : NonExpansive (final_gR_f g1 g2) := by sorry
-
-def final_gR : final_rel g1 g2 -n> ProcF Value Label (final_rel g1 g2) (final_rel g1 g2) := by
-  constructor
-  case f =>
-    intro ⟨ ⟨ x, y ⟩, H ⟩
-    replace H : final_homo g1 x = final_homo g2 y := H
-    conv at H => lhs; rw [final_homo_unfold]
-    conv at H => rhs; rw [final_homo_unfold]
-    simp at H
-    have H := fold_inj H
-    rcases H1 : g1 x with v1 | s1
-      <;> rcases H2 : g2 y with v2 | s2
-      <;> rw [H1, H2] at H
-      <;> simp [OFunctor.map, Sum.mapO] at H
-    · exact Sum.inl v1
-    · apply Sum.inr
-      -- FIXME: blocker: define product and subset comprehension for hyperspaces
-      sorry
-  case ne => sorry
-
--- the final semantics equality is a co-algebraic bisimulation
-theorem final_gR_bisim : coalg_bisim g1 g2 (cofe := final_rel_cofe g1 g2) (final_gR g1 g2) := by sorry
+omit [BILaterContractive PROP] in
+/-- "Take the coalgebra homomorphism first then do final semantics".
+  Direct take the final semantics. -/
+theorem final_comp_coalg_homo (p : X -n> Y) :
+    g2.comp p ≡ (OFunctor.map (F := ProcF _ _) p p).comp g1
+      ⊢@{PROP} (final_homo g2).comp p ≡ final_homo g1 := by
+  let k := final_homo g2
+  let Fk := OFunctor.map (F := ProcF Value Label) k k
+  let Fp := OFunctor.map (F := ProcF Value Label) p p
+  have map_comp : OFunctor.map (F := ProcF _ _) (k.comp p) (k.comp p) = Fk.comp Fp :=
+    OFunctor.map_comp_eq (F := ProcF _ _) Hom.id Hom.id p k
+  iintro Hp
+  iapply final_homo_uniqueI
+  iapply ofeMorO_equivI_mpr
+  iintro %x
+  isimp
+  iapply internalEq.trans (b := Fk (g2 (p x)))
+  isplit
+  · ihave Hsquare := internalEq.of_equiv (final_homo_square g2) $$ [$]
+    ihave Hsquare := ofeMorO_equivI_mp $$ Hsquare %(p x)
+    isimp at Hsquare
+    iexact Hsquare
+  · ihave Hr := ofeMorO_equivI_mp $$ Hp %x
+    ieval (rewrite [map_comp])
+    ihave Hr := (internalEq.of_internalEquiv_ne Fk) $$ Hr
+    subst Fk Fp k; isimp at Hr; isimp; iexact Hr
 
 -- co-algebraic bisimulation implies final semantics equality
-theorem coalg_bisim_final_rel {R : X × Y → Prop} {cofe : IsCOFE (Subtype R)}
-  (gR : Subtype R -n> ProcF Value Label (Subtype R) (Subtype R))
-  (H : coalg_bisim g1 g2 gR)
-  : ∀ xy, R xy → final_eq g1 g2 xy := by
-    obtain ⟨ H1, H2 ⟩ := H
-    let g1r1 : Subtype R -n> Proc Value Label := (final_homo g1).comp (rel_proj1 R)
-    let g2r2 : Subtype R -n> Proc Value Label := (final_homo g2).comp (rel_proj2 R)
-
-    have H1 : g1r1 = final_homo gR := by
-      apply final_homo_unique
-      intro Fk
-      subst g1r1 Fk
-      ext z
-      simp
-      conv => lhs; rw [final_homo_unfold]; unfold mix_coalg; simp; rw [unfold_fold]
-      have H1 := congrFun (congrArg Hom.f H1) z; simp at H1
-      rw [H1]
-      rw [OFunctor.map_comp]
-      rcases (gR.f z) <;> simp [OFunctor.map]
-    have H2 : g2r2 = final_homo gR := by
-      apply final_homo_unique
-      intro Fk
-      subst g2r2 Fk
-      ext z
-      simp
-      conv => lhs; rw [final_homo_unfold]; unfold mix_coalg; simp; rw [unfold_fold]
-      have H2 := congrFun (congrArg Hom.f H2) z; simp at H2
-      rw [H2]
-      rw [OFunctor.map_comp]
-      rcases (gR.f z) <;> simp [OFunctor.map]
-
-    intro xy HR
-    let p : Subtype R := ⟨ xy, HR ⟩
-    change g1r1 p = g2r2 p
-    rw [H1, H2]
+omit [BILaterContractive PROP] in
+theorem coalgebraic_bisimulation_final_equal {R} [COFE R] (p1 : R -n> X) (p2 : R -n> Y)
+  (gR : R -n> ProcF Value Label R R) :
+  coalgebraic_bisimulation g1 g2 p1 p2 gR
+  ⊢@{PROP} ∀ r : R, final_equal g1 g2 (p1 r) (p2 r) := by
+    unfold final_equal
+    unfold coalgebraic_bisimulation
+    change _ ⊢ ∀ r, ((final_homo g1).comp p1) r ≡ ((final_homo g2).comp p2) r
+    iintro ⟨Hsquare1, Hsquare2⟩
+    iapply ofeMorO_equivI_mp
+    ihave Heq1 := (final_comp_coalg_homo gR g1 p1) $$ Hsquare1
+    ihave Heq2 := (final_comp_coalg_homo gR g2 p2) $$ Hsquare2
+    iapply internalEq.trans
+    isplit
+    · iexact Heq1
+    · iapply internalEq.symm $$ Heq2
 
 end bisim
 
