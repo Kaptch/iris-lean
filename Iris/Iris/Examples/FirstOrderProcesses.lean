@@ -5,6 +5,7 @@ public import Iris.Algebra.COFESolver
 public import Iris.Algebra.Hyperspace
 public import Iris.Instances.IProp
 public import Iris.BI.DerivedLaws
+public import Iris.BI.Plainly
 
 @[expose] public section
 
@@ -358,6 +359,11 @@ instance halt_absorbing x v :
       unfold halt
       infer_instance
 
+instance halt_plain x v :
+    Plain (halt (PROP := PROP) g x v) := by
+      unfold halt
+      infer_instance
+
 instance halt_ne2 : NonExpansive₂ (halt g : X → Value → PROP) where
   ne _ _ _ hx _ _ hv := by
     refine NonExpansive₂.ne (f := internalEq) ?_ ?_
@@ -377,6 +383,12 @@ instance trans_persistent x a x' :
 instance trans_absorbing x a x' :
     Absorbing (trans (PROP := PROP) g x a x') := by
   unfold trans
+  split <;> infer_instance
+
+instance trans_plain x a x' :
+    Plain (trans (PROP := PROP) g x a x') := by
+  unfold trans
+  unfold internalMem'
   split <;> infer_instance
 
 instance trans_ne3 : NonExpansive₃ (trans g : X → Label → Later X → PROP) where
@@ -417,15 +429,18 @@ variable (g2 : Y -n> ProcF Value Label Y Y)
 
 variable [Sbi PROP] [BILaterContractive PROP]
 
-/-
-  [trans] and [halt] are presistent resources.
-  Use intuitionistic connectives whenever possible.
+/- NOTE: This definition is highly restrictive.
+   We will focus on relation [R] that is pointwise plain and absorbing relations,
+   which makes [IsBisimulation R] intuitionistic (enabling contracition + weakening)
 
-  TODO: should we require R to give back persistent propositions
+   For example, final semantics equality is a relation satisfying the requirement.
+   The pointwise requirement is only explictly required in [bisimulation_entails_bisimilar].
+
+   In the future, we want to lift the limination and allow [R] to hold resources,
+   which may enable reasoning of conditional bisimulation.
 -/
-
 def IsBisimulation (R : X -n> Y -n> PROP) : PROP := iprop(
-  □ ∀ x y, R x y -∗
+  ∀ x y, R x y -∗
       (∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
     ∧ (∀ a y', trans g2 y a y' → ∃ x', trans g1 x a x' ∧ ▷ R x'.car y'.car)
     ∧ (∀ v, halt g1 x v → halt g2 y v)
@@ -434,7 +449,6 @@ def IsBisimulation (R : X -n> Y -n> PROP) : PROP := iprop(
 instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) where
   ne n r1 r2 hr := by
     simp [IsBisimulation]
-    refine intuitionistically_ne.ne ?_
     refine forall_ne (fun x => forall_ne (fun y => ?_))
     refine wand_ne.ne (hr x y) ?_
     refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
@@ -455,17 +469,17 @@ instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) 
       exact (halt_ne2 g2).ne .rfl .rfl
       exact (halt_ne2 g1).ne .rfl .rfl
 
-instance IsBisimulation_persistent : Persistent (IsBisimulation (PROP := PROP) g1 g2 R) := by
-  unfold IsBisimulation
-  infer_instance
+/-- Pointwise plain + absorbing: bisimulation resource is persistent -/
+instance IsBisimulation_persistent {R : X -n> Y -n> PROP}
+  [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
+  : Persistent (IsBisimulation g1 g2 R) := by
+    unfold IsBisimulation
+    apply plain_persistent
 
-instance IsBisimulation_affine : Affine (IsBisimulation (PROP := PROP) g1 g2 R) := by
-  unfold IsBisimulation
-  infer_instance
-
-instance IsBisimulation_intuitionistic : Intuitionistic (IsBisimulation (PROP := PROP) g1 g2 R) := by
-  unfold IsBisimulation
-  infer_instance
+instance IsBisimulation_absorbing {R : X -n> Y -n> PROP} [∀ x y, Absorbing (R x y)]
+  : Absorbing (IsBisimulation g1 g2 R) := by
+    unfold IsBisimulation
+    infer_instance
 
 def bisimilar.pre
   (g1 : X -n> ProcF Value Label X X)
@@ -552,12 +566,13 @@ theorem bisimilar_unfold (x : X) (y : Y) :
 
 omit [Inhabited Label] in
 theorem bisimulation_entails_bisimilar (R : X -n> Y -n> PROP)
+  [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
   : IsBisimulation g1 g2 R ⊢ ∀ x y, R x y -∗ bisimilar g1 g2 x y := by
     iloeb as IH
     iintro #Hbi %x %y Hxy
-    ihave #Hand4 := Hbi
-    isimp [IsBisimulation] at Hand4
-    ispecialize Hand4 $$ %x %y Hxy
+    ihave #Hbi' := Hbi
+    isimp [IsBisimulation] at Hbi'
+    ihave Hand4 := Hbi' $$ %x %y Hxy
     iapply bisimilar_unfold g1 g2 x y
     isimp [bisimilar.pre]
     repeat' isplit
@@ -586,31 +601,9 @@ omit [Inhabited Label] in
 theorem bisimilar_is_bisimulation
   : ⊢@{PROP} IsBisimulation g1 g2 (bisimilar g1 g2) := by
     isimp [IsBisimulation]
-    iintro !> %x %y
-    iintro Hr
-    ihave Hr := (bisimilar_unfold g1 g2 x y).mp $$ Hr
-    isimp [bisimilar.pre] at Hr
-    repeat' isplit
-    · iintro %a %x' Htr1
-      icases Hr with ⟨Htrans1, -⟩
-      icases Htrans1 $$ Htr1 with ⟨%y', Htr2⟩
-      iexists y'
-      isplit
-      · icases Htr2 with ⟨$, -⟩
-      · icases Htr2 with ⟨-, $⟩
-    · iintro %a %y' Htr2
-      icases Hr with ⟨-, Htrans2, -⟩
-      icases Htrans2 $$ Htr2 with ⟨%x', Htr1⟩
-      iexists x'
-      isplit
-      · icases Htr1 with ⟨$, -⟩
-      · icases Htr1 with ⟨-, $⟩
-    · iintro %v Hv1
-      icases Hr with ⟨-, -, Hhalt1, -⟩
-      iapply Hhalt1 $$ Hv1
-    · iintro %v Hv2
-      icases Hr with ⟨-, -, -, Hhalt2⟩
-      iapply Hhalt2 $$ Hv2
+    iintro %x %y Hr
+    ieval (change _ ⊢@{PROP} bisimilar.pre g1 g2 (bisimilar g1 g2) x y)
+    iapply (bisimilar_unfold g1 g2 x y).mp $$ Hr
 
 -- (x : X) and (y : Y) have identical behavior are identify by their image in the final co-algebra
 noncomputable def final_equal (x : X) (y : Y) : PROP := iprop(final_homo g1 x ≡ final_homo g2 y)
