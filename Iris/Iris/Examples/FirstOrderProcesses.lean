@@ -469,12 +469,16 @@ instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) 
       exact (halt_ne2 g2).ne .rfl .rfl
       exact (halt_ne2 g1).ne .rfl .rfl
 
+instance IsBisimulation_plain {R : X -n> Y -n> PROP}
+  [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
+  : Plain (IsBisimulation g1 g2 R) := by
+    unfold IsBisimulation
+    infer_instance
+
 /-- Pointwise plain + absorbing: bisimulation resource is persistent -/
 instance IsBisimulation_persistent {R : X -n> Y -n> PROP}
   [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
-  : Persistent (IsBisimulation g1 g2 R) := by
-    unfold IsBisimulation
-    apply plain_persistent
+  : Persistent (IsBisimulation g1 g2 R) := plain_persistent
 
 instance IsBisimulation_absorbing {R : X -n> Y -n> PROP} [∀ x y, Absorbing (R x y)]
   : Absorbing (IsBisimulation g1 g2 R) := by
