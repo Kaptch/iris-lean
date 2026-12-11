@@ -708,14 +708,15 @@ noncomputable def coalgebraic_bisimulation {R} [COFE R] (p1 : R -n> X) (p2 : R -
     g1.comp p1 ≡ (OFunctor.map (F := ProcF _ _) p1 p1).comp gR
     ∗ g2.comp p2 ≡ (OFunctor.map (F := ProcF _ _) p2 p2).comp gR)
 
--- FIXME: In general it is not possible to turn a bisimulation [R : X -n> Y -n> PROP] into a subobject of [R ⊆ X × Y].
+-- TODO: an explict bisimulation can be turned into a coalgebraic bisimulation.
+--
+-- NOTE: In general it is not possible to turn a bisimulation [R : X -n> Y -n> PROP] into a subobject of [R ⊆ X × Y].
 -- Example: [R x y] holds at step 0 but not step 1.
 -- Then we cannot determine whether [(x,y)] should be an element of [R].
 -- Remember, the carrier [{(x,y) ∣ R x y}] of an OFE must be a fixed type. It cannot be a step-index family.
-
--- After the fix:
--- the subobject {(x,y) ∣ final g1 x = final g2 y} is a co-algebra
--- the subobject {(x,y) ∣ final g1 x = final g2 y} is a final co-algebra
+--
+-- Pure and limit-preserving relations are what we can do for now. See [sigCOFE] in OFE.lean
+-- In the future, we might be able to define subtype COFE given a predicate in the coherent/regular logic fragment.
 
 omit [BILaterContractive PROP] in
 /-- "Take the coalgebra homomorphism first then do final semantics".
