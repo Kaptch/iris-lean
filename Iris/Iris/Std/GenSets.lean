@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026 Zongyuan Liu, Sergei Stepanenko. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Zongyuan Liu, Sergei Stepanenko
 -/
@@ -9,7 +9,6 @@ public import Iris.Std.Classes
 public import Iris.Std.Infinite
 import Batteries.Data.List.Perm
 import Iris.Std.List
-import Iris.Std.RocqPorting
 
 @[expose] public section
 
@@ -53,7 +52,7 @@ class LawfulSet (S : Type _) (A : outParam (Type _)) extends Set S A where
   /-- Membership in difference: x ∈ X \ Y ↔ x ∈ X ∧ x ∉ Y -/
   mem_diff : ∀ {X Y : S} {x : A},
     x ∈ (X \ Y) ↔ (x ∈ X ∧ x ∉ Y)
-  export LawfulSet (mem_empty mem_singleton mem_union mem_inter mem_diff)
+export LawfulSet (mem_empty mem_singleton mem_union mem_inter mem_diff)
 
 attribute [ext] LawfulSet.ext
 
@@ -119,8 +118,11 @@ theorem eq_subset {X Y : S} : X ⊆ Y → Y ⊆ X → X = Y := by
   ext x
   exact ⟨H1 x, H2 x⟩
 
+instance : Std.Antisymm (fun x y : S => x ⊆ y) where
+  antisymm _ _ := eq_subset
+
 /-- Proper subset is equivalent to subset plus inequality. -/
-theorem ssubset_subset  {X Y : S} : (X ⊂ Y) ↔ (X ⊆ Y ∧ X ≠ Y) := by
+theorem ssubset_subset {X Y : S} : (X ⊂ Y) ↔ (X ⊆ Y ∧ X ≠ Y) := by
   simp [SSubset, Subset]; grind only
 
 /-! ### List conversion -/
@@ -353,9 +355,16 @@ theorem insert_subset_subset {s₁ s₂ : S} {x : A} (H : s₁ ⊆ s₂) : inser
 theorem subset_refl {s : S} : s ⊆ s := by
   intro x _; assumption
 
+instance : Std.Refl (fun x y : S => x ⊆ y) where
+  refl _ := subset_refl
+
 /-- Subset relation is transitive. -/
 theorem subset_trans {s₁ s₂ s₃ : S} : s₁ ⊆ s₂ → s₂ ⊆ s₃ → s₁ ⊆ s₃ := by
   intro h1 h2 x hx; exact h2 _ (h1 _ hx)
+
+--                                        ↓ It looks like a face 🥹
+instance : Trans (fun x y : S => x ⊆ y) (·⊆ ·) (·⊆ ·) where
+  trans := subset_trans
 
 /-! ### Disjointness -/
 
@@ -441,6 +450,18 @@ theorem diff_all {s : S} : s \ s = ∅ := by
 theorem diff_subset_left {s₁ s₂ : S} : s₁ \ s₂ ⊆ s₁ := by
   intro y G; rw [mem_diff] at G
   exact G.left
+
+/-- Difference is antitone in its second argument. -/
+theorem diff_subset_diff_right {s t₁ t₂ : S} (H : t₁ ⊆ t₂) : s \ t₂ ⊆ s \ t₁ := by
+  intro x hx
+  rw [mem_diff] at hx ⊢
+  exact ⟨hx.left, fun h => hx.right (H x h)⟩
+
+theorem diff_self_diff_of_subset {s u : S} : s ⊆ u → u \ (u \ s) = s := by
+  intro su
+  apply eq_subset
+  · intro x; grind [mem_diff]
+  · intro x xs; simp [mem_diff, su x xs, xs]
 
 /-- A set is disjoint from the part removed by taking a difference. -/
 theorem disjoint_diff_right {s₁ s₂ : S} : s₁ ## (s₂ \ s₁) := by
@@ -751,6 +772,9 @@ def setFinite (X : S) : Prop := ∃ xs : List A, ∀ x ∈ X, x ∈ xs
 
 def setInfinite (X : S) : Prop := ∀ xs : List A, ∃ x ∈ X, x ∉ xs
 
+theorem ofList_finite {xs : List A} : setFinite (ofList xs : S) :=
+  ⟨xs, fun _ h => mem_ofList.mpr h⟩
+
 theorem not_finite_infinite {X : S} : ¬ setFinite X ↔ setInfinite X := by simp [setFinite, setInfinite]
 
 theorem not_infinite_finite {X : S} : ¬ setInfinite X ↔ setFinite X := by simp [setFinite, setInfinite]
@@ -809,6 +833,11 @@ theorem difference_infinite {X Y : S} :
   simp only [mem_diff]
   grind
 
+theorem setInfinite_mono {X Y : S} (H : X ⊆ Y) (Hinf : setInfinite X) : setInfinite Y := by
+  intro xs
+  obtain ⟨x, Hx, Hxs⟩ := Hinf xs
+  exact ⟨x, H x Hx, Hxs⟩
+
 theorem diff_not_finite_finite_ne_empty {X Y : S} (hX : setInfinite X) (hY : setFinite Y) :
     X \ Y ≠ ∅ := by
   intro Heq
@@ -817,6 +846,31 @@ theorem diff_not_finite_finite_ne_empty {X Y : S} (hX : setInfinite X) (hY : set
   exact (H empty_finite)
 
 end GenLemmas
+
+/-! ### Sequences of naturals -/
+
+section NatSeq
+
+variable {S : Type _} [LawfulSet S Nat] {start len : Nat}
+
+/-- The set `{start, start + 1, …, start + len - 1}`. -/
+def setSeq (start len : Nat) : S := ofList (List.range' start len)
+
+theorem mem_setSeq {x : Nat} :
+    x ∈ (setSeq start len : S) ↔ start ≤ x ∧ x < start + len := by
+  rw [setSeq, ← mem_ofList, List.mem_range'_1]
+
+@[simp]
+theorem setSeq_zero : (setSeq start 0 : S) = ∅ := ofList_nil
+
+theorem setSeq_succ : (setSeq start (len + 1) : S) = {start + len} ∪ setSeq start len := by
+  ext x; rw [mem_union, mem_singleton, mem_setSeq, mem_setSeq]; omega
+
+theorem disjoint_singleton_setSeq {x : Nat} (h : start + len ≤ x) :
+    ({x} : S) ## setSeq start len :=
+  disjoint_singleton_left.mpr fun hx => absurd (mem_setSeq.mp hx) (by omega)
+
+end NatSeq
 
 end LawfulSet
 

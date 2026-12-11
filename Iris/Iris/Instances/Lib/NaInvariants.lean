@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Markus de Medeiros
 -/
@@ -17,14 +17,19 @@ public import Iris.Std.CoPset
 
 namespace Iris
 
-open BI CMRA OFE Iris Std LawfulSet DisjointLeibnizSet COFE
+open BI ORA OFE Iris Iris.Std LawfulSet DisjointLeibnizSet COFE ProofMode
+
+local bi (IProp GF)
 
 abbrev NaInvF : OFunctorPre :=
-  ProdOF (constOF (DisjointLeibnizSet CoPset)) (constOF (DisjointLeibnizSet PosSet))
+  ProdOF (constOF CoPsetDisjL) (constOF (DisjointLeibnizSet PosSet))
 
 @[rocq_alias na_invG]
 class NaInvG (GF : BundledGFunctors) where
   inv : ElemG GF NaInvF
+
+#rocq_ignore «na_invΣ» "Superseded by the `NaInvG` typeclass on `BundledGFunctors`."
+#rocq_ignore «subG_na_invG» "Superseded by Lean's direct `ElemG` typeclass synthesis."
 
 attribute [reducible, instance] NaInvG.inv
 
@@ -32,15 +37,14 @@ attribute [reducible, instance] NaInvG.inv
 abbrev NaInvPoolName := GName
 
 instance instNaInvF_discreteE {α β : Type _} (x : DisjointLeibnizSet α) (y : DisjointLeibnizSet β) :
-    DiscreteE (x, y) :=
-  prod.is_discrete (inst_disjointLeibnizSet_DiscreteE _) (inst_disjointLeibnizSet_DiscreteE _)
+    DiscreteE (x, y) := by infer_instance
 
 instance coreId_valid_empty_empty : CoreId ((valid (∅ : CoPset), valid (∅ : PosSet))) where
   core_id := by rfl
 
 instance isUnit_valid_empty_empty : IsUnit ((valid (∅ : CoPset), valid (∅ : PosSet))) where
   unit_valid := ⟨trivial, trivial⟩
-  unit_left_id := ⟨unit_left_id, unit_left_id⟩
+  unit_left_id := Prod.ext ucmra_unit_left_id ucmra_unit_left_id
   pcore_unit := coreId_valid_empty_empty.core_id
 
 namespace NonAtomicInvariant
@@ -72,6 +76,8 @@ instance instContractive_inv (p : NaInvPoolName) (N : Namespace) :
 instance instNonExpansive_inv (p : NaInvPoolName) (N : Namespace) : NonExpansive (inv (GF := GF) p N) :=
   ne_of_contractive _
 
+#rocq_ignore na_inv_proper "Subsumed by the NonExpansive instance `na_inv_ne`."
+
 @[rocq_alias na_inv_persistent]
 instance instPersistentInv (p : NaInvPoolName) (N : Namespace) (P : IProp GF) :
     Persistent (inv p N P) := by
@@ -87,7 +93,7 @@ nonrec theorem inv_iff {p : NaInvPoolName} {N : Namespace} {P Q : IProp GF} :
   unfold inv
   iintro ⟨%i, %Hin, HI⟩ #HPQ
   iexists i
-  isplit; (· ipure_intro; assumption)
+  isplit; (· itrivial)
   iapply inv_iff $$ HI
   inext; imodintro
   isplit
@@ -107,7 +113,7 @@ nonrec theorem inv_iff {p : NaInvPoolName} {N : Namespace} {P Q : IProp GF} :
     · iright; iassumption
 
 @[rocq_alias na_alloc]
-theorem alloc : ⊢@{IProp GF} |==> ∃ p : NaInvPoolName, own p ⊤ :=
+theorem alloc : ⊢ |==> ∃ p : NaInvPoolName, own p ⊤ :=
   iOwn_alloc (E := W.inv) (.valid (⊤ : CoPset), .valid (∅ : PosSet)) ⟨trivial, trivial⟩
 
 @[rocq_alias na_own_disjoint]
@@ -119,17 +125,16 @@ theorem own_disjoint {p : NaInvPoolName} {E1 E2 : CoPset} :
   · isplitl [H1] <;> iassumption
   ihave H := iOwn_cmraValid $$ H
   icases internalCmraValid_discrete $$ H with %H
-  ipure_intro
+  ipureintro
   exact valid_op_iff_disj.mp H.1
 
 @[rocq_alias na_own_union]
 theorem own_union {p : NaInvPoolName} {E1 E2 : CoPset} (Hdisj : E1 ## E2) :
     own (GF := GF) p (E1 ∪ E2) ⊣⊢ own p E1 ∗ own p E2 := by
   refine .trans ?_ iOwn_op
-  refine BI.equiv_iff.mp (NonExpansive.eqv (f := iOwn (E := W.inv) p) ?_)
-  refine .symm <| equiv_prod_ext (disj_op_union Hdisj) ?_
-  refine .trans (disj_op_union disjoint_empty_left) ?_
-  exact .of_eq (by simp)
+  refine (congrArg (iOwn (E := W.inv) p) ?_).to_bi
+  refine .symm (OFE.equiv_prod_ext (disj_op_union Hdisj) ?_)
+  exact (disj_op_union disjoint_empty_left).trans (by simp)
 
 @[rocq_alias na_own_acc]
 theorem own_acc {E2 E1 : CoPset} {tid : NaInvPoolName} (Hsub : E2 ⊆ E1) :
@@ -143,7 +148,7 @@ theorem own_acc {E2 E1 : CoPset} {tid : NaInvPoolName} (Hsub : E2 ⊆ E1) :
   isplitl [H1] <;> iassumption
 
 @[rocq_alias na_own_empty]
-theorem own_empty (p : NaInvPoolName) : ⊢@{IProp GF} |==> own p ∅ := iOwn_unit (E := W.inv)
+theorem own_empty (p : NaInvPoolName) : ⊢ |==> own p ∅ := iOwn_unit (E := W.inv)
 
 @[rocq_alias na_inv_alloc]
 nonrec theorem inv_alloc {p : NaInvPoolName} {E : CoPset} {N : Namespace} {P : IProp GF} :
@@ -163,7 +168,7 @@ nonrec theorem inv_alloc {p : NaInvPoolName} {E : CoPset} {N : Namespace} {P : I
   imodintro
   iexists i
   isplit
-  · ipure_intro; assumption
+  · ipureintro; assumption
   · iassumption
 
 @[rocq_alias na_inv_acc]
@@ -180,7 +185,7 @@ nonrec theorem inv_acc {p : NaInvPoolName} {E F : CoPset} {N : Namespace} {P : I
     iassumption
   icases (own_union disjoint_diff_right).mp $$ [HtokN] with ⟨Htoki, HtokNdi⟩
   · rw [← HNminusi]; iassumption
-  imod inv_acc _ _ _ HNE $$ Hinv with ⟨Hcontent, Hclose⟩
+  imod inv_acc HNE $$ Hinv with ⟨Hcontent, Hclose⟩
   icases Hcontent with (⟨HP, >Hdis⟩ | >Htoki2)
   · ihave Hreturn : ▷ (P ∗ iOwn (E := W.inv) p (.valid ∅, .valid {i}) ∨ own p {i}) $$ [Htoki]
     · inext; iright; iassumption
@@ -189,7 +194,7 @@ nonrec theorem inv_acc {p : NaInvPoolName} {E F : CoPset} {N : Namespace} {P : I
     isplitl [HP]; iassumption
     isplitl [HtokRest]; iassumption
     iintro ⟨HPret, HtokFret⟩
-    imod inv_acc _ _ _ HNE $$ Hinv with ⟨Hcontent2, Hclose2⟩
+    imod inv_acc HNE $$ Hinv with ⟨Hcontent2, Hclose2⟩
     icases Hcontent2 with (⟨_HPconflict, >Hdis2⟩ | >Htoki_back)
     · iexfalso
       ihave Hk := iOwn_op (E := W.inv) $$ [Hdis Hdis2]
@@ -218,6 +223,24 @@ nonrec theorem inv_acc {p : NaInvPoolName} {E F : CoPset} {N : Namespace} {P : I
     · iapply own_disjoint $$ Htoki Htoki2
     icases Hbad with %Hbad
     exact Hbad i ⟨mem_singleton.mpr rfl, mem_singleton.mpr rfl⟩ |>.elim
+
+@[rocq_alias into_inv_na]
+instance intoInv_na (N : Namespace) (P : IProp GF) :
+    IntoInv (inv p N P) N := {}
+
+set_option synthInstance.checkSynthOrder false in
+@[rocq_alias into_acc_na]
+instance intoAcc_na (p : NaInvPoolName) (E F : CoPset) (N : Namespace) (P : IProp GF) :
+    IntoAcc (X := Unit) (inv p N P) (↑N ⊆ E ∧ ↑N ⊆ F) (own p F) (fupd E E) (fupd E E)
+    (fun _ => iprop(▷ P ∗ own p (F \ ↑N))) (fun _ => iprop(▷ P ∗ own p (F \ ↑N)))
+              (fun _ => some (own p F)) where
+  into_acc := by
+    dsimp only [accessor, Option.getD]
+    intro ⟨hE, hF⟩
+    iintro #Hinv Hown
+    imod inv_acc hE hF $$ Hinv Hown with ⟨_, Hown, _⟩
+    iexists ()
+    iframe
 
 end NonAtomicInvariant
 end Iris

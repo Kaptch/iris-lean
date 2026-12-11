@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026 Remy Seassau. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Remy Seassau, Markus de Medeiros, Sergei Stepanenko
 -/
@@ -22,17 +22,30 @@ def nroot : Namespace := List.nil
 def ndot [Pos.Countable A] (N : Namespace) (x : A) : Namespace :=
   (Pos.Countable.encode x) :: N
 
+@[coe]
 def nclose (N : Namespace) : CoPset :=
   CoPset.suffixes ((Pos.flatten N))
 
 instance : CoeOut Namespace CoPset where coe := nclose
+
+@[coe]
+def ofName : Lean.Name → Namespace
+  | .anonymous => nroot
+  | .str rest str => ndot (ofName rest) str
+  | .num rest num => ndot (ofName rest) num
+
+instance : Coe Lean.Name Namespace where coe := ofName
 
 infix:80 ".@" => ndot
 
 instance ndisjoint : Iris.Std.Disjoint Namespace where
   disjoint N1 N2 := nclose N1 ## nclose N2
 
-theorem nclose_root : ↑nroot = CoPset.full := by rfl
+theorem nclose_root : ↑nroot = CoPset.full := by
+  ext p
+  simp only [nclose, Pos.flatten, nroot, Pos.flattenGo, CoPset.elem_suffixes,
+    CoPset.mem_full, iff_true, HAppend.hAppend, Pos.app]
+  exists p
 
 theorem nclose_subseteq [Pos.Countable A] N (x : A) : (↑N.@x : CoPset) ⊆ (↑N : CoPset) := by
   intros p
@@ -68,17 +81,24 @@ theorem nclose_not_finite (N : Namespace) : ¬CoPset.isFinite (↑N) := by
   simp only [nclose]
   exact CoPset.suffixes_not_finite (Pos.flatten N)
 
+theorem nclose_infinite (N : Namespace) : ¬Iris.Std.LawfulSet.setFinite (↑N : CoPset) :=
+  fun h => nclose_not_finite N (isFinite_setFinite.mpr h)
+
+theorem nclose_non_empty (N : Namespace) : (↑N : CoPset) ≠ ∅ := by
+  intro h
+  exact nclose_infinite N (h ▸ Iris.Std.LawfulSet.empty_finite)
+
+theorem coPpick_nclose (N : Namespace) : CoPset.pick (↑N) ∈ (↑N : CoPset) :=
+  CoPset.mem_pick _ (nclose_non_empty N)
+
+@[rocq_alias fresh_inv_name]
 theorem fresh_name {S : Type _} [Iris.Std.LawfulFiniteSet S Pos] (E : S) (N : Namespace) :
   ∃ i, i ∉ E ∧ i ∈ (↑N : CoPset) := by
   exists (CoPset.pick (↑N \ set_to_coPset E))
   have hne : ↑N \ set_to_coPset E ≠ ∅ := by
     apply Iris.Std.LawfulSet.diff_not_finite_finite_ne_empty
-    · simp [Iris.Std.LawfulSet.setInfinite]
-      intro l
-      have : ¬CoPset.isFinite (↑N) := nclose_not_finite N
-      rw [isFinite_setFinite] at this
-      simp [Iris.Std.LawfulSet.setFinite] at this
-      exact this l
+    · rw [←Iris.Std.LawfulSet.not_finite_infinite]
+      exact nclose_infinite N
     · rw [← isFinite_setFinite]
       exact set_to_coPset_finite E
   have ⟨hiN, hiE⟩ := CoPset.in_diff.mp (CoPset.mem_pick (↑N \ set_to_coPset E) hne)
@@ -89,7 +109,7 @@ theorem fresh_name {S : Type _} [Iris.Std.LawfulFiniteSet S Pos] (E : S) (N : Na
   · exact hiN
 
 open Iris.Std in
-attribute [grind unfold] instDisjoint in
+attribute [local grind unfold] instDisjoint in
 theorem CoPset.difference_difference (X1 X2 X3 Y : CoPset) :
     (X1 \ X2) \ X3 ## Y -> X1 \ (X2 ∪ X3) ## Y := by
   grind [LawfulSet.mem_diff, LawfulSet.mem_union, Disjoint.disjoint]

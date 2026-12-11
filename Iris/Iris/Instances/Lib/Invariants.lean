@@ -1,6 +1,7 @@
 /-
-Copyright (c) 2026 Sergei Stepanenko. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Sergei Stepanenko
 -/
 module
 
@@ -15,9 +16,7 @@ import Iris.Instances.Lib.WSat
 
 @[expose] public section
 
-/-! ## Invariants
-TODO: into_inv_inv, into_acc_inv
--/
+/-! ## Invariants -/
 
 namespace Iris
 
@@ -27,9 +26,15 @@ section InvariantDefinition
 
 variable {GF : BundledGFunctors} [InvGS_gen hlc GF]
 
+#rocq_ignore inv_def "`inv` is defined directly without `seal`/`unseal`."
+#rocq_ignore inv_aux "`inv` is defined directly without `seal`/`unseal`."
+#rocq_ignore inv_unseal "`inv` is defined directly without `seal`/`unseal`."
+
+@[rocq_alias inv]
 def inv (N : Namespace) (P : IProp GF) : IProp GF :=
   iprop(□ ∀ E, ⌜↑N ⊆ E⌝ → |={E, E \ ↑N}=> ▷ P ∗ (▷ P ={E \ ↑N, E}=∗ True))
 
+@[rocq_alias own_inv]
 def own_inv (N : Namespace) (P : IProp GF) : IProp GF :=
   iprop(∃ i, ⌜i ∈ (↑N : CoPset)⌝ ∧ ownI i P)
 
@@ -49,8 +54,7 @@ instance inv_contractive (N : Namespace) : Contractive (inv (GF := GF) N) where
     refine forall_ne (fun i => ?_)
     refine imp_ne.ne .rfl ?_
     refine wand_ne.ne .rfl ?_
-    refine le_upd_if_ne.ne ?_
-    refine except0_ne.ne ?_
+    refine (inferInstance : NonExpansive le_upd).ne ?_
     refine sep_ne.ne .rfl ?_
     refine sep_ne.ne .rfl ?_
     refine sep_ne.ne ?_ ?_
@@ -60,6 +64,8 @@ instance inv_contractive (N : Namespace) : Contractive (inv (GF := GF) N) where
 
 @[rocq_alias inv_ne]
 instance inv_ne (N : Namespace) : NonExpansive (inv (GF := GF) N) := ne_of_contractive _
+
+#rocq_ignore inv_proper "Subsumed by the NonExpansive instance `inv_ne`."
 
 @[rocq_alias inv_persistent]
 instance inv_persistent (N : Namespace) (P : IProp GF) : Persistent (inv N P) := by
@@ -78,19 +84,42 @@ theorem except_0_inv (N : Namespace) (P : IProp GF) : ⊢ ◇ inv N P -∗ inv N
   iintro %E %Hsub
   imod H
   iapply H
-  ipure_intro; assumption
+  itrivial
 
 @[rocq_alias is_except_0_inv]
 instance is_except_0_inv (N : Namespace) (P : IProp GF) : IsExcept0 (inv N P) where
   is_except0 := by iintro H; iapply except_0_inv $$ H
 
+@[rocq_alias into_inv_inv]
+instance intoInv_inv (N : Namespace) (P : IProp GF) : IntoInv (inv N P) N := {}
+
+set_option synthInstance.checkSynthOrder false in
+@[rocq_alias into_acc_inv]
+instance intoAcc_inv (N : Namespace) (P : IProp GF) E :
+    IntoAcc (X := Unit) (inv N P) (↑N ⊆ E) iprop(True) (fupd E (E \ ↑N)) (fupd (E \ ↑N) E)
+      (fun _ => iprop(▷ P)) (fun _ => iprop(▷ P)) (fun _ => none) where
+  into_acc := by
+    dsimp only [inv, accessor, Option.getD]
+    iintro %x #Hinv -
+    imod Hinv $$ %E [] with ⟨HP, Hclose⟩
+    · itrivial
+    · iexists ()
+      imodintro
+      isplitl [HP]
+      · iassumption
+      · iintro HP
+        iapply (BIFUpdate.mono true_emp.mp)
+        iapply Hclose $$ HP
+
 end Instances
 
 section BasicLemmas
 
-open Iris Std LawfulSet
+open Iris Iris.Std LawfulSet
 
 variable {GF : BundledGFunctors} [InvGS_gen hlc GF]
+
+-- FIXME: Use iframe
 
 @[rocq_alias own_inv_acc]
 theorem own_inv_acc (E : CoPset) (N : Namespace) (P : IProp GF) (Hsub : ↑N ⊆ E) :
@@ -111,48 +140,28 @@ theorem own_inv_acc (E : CoPset) (N : Namespace) (P : IProp GF) (Hsub : ↑N ⊆
   ihave HE1 : ownE ({i} ∪ (nclose N \ {i})) $$ [HE1]
   · rw [HNEQ]; iexact HE1
   icases ownE_op disjoint_diff_right $$ HE1 with ⟨HE1, HE3⟩
-  imodintro; imodintro
-  icases ownI_open $$ [Hwsat HE1 Hown] with ⟨Hwsat, HP, HD⟩
-  · isplitl [Hwsat]; iassumption
-    isplitl [Hown]; iassumption
-    iassumption
-  isplitl [Hwsat]; iassumption
-  isplitl [HE2]; iassumption
-  isplitl [HP]; iassumption
+  imodintro
+  icases ownI_open $$ [$Hwsat $HE1 $Hown] with ⟨$, $, HD⟩
+  iframe
   iintro HP ⟨Hwsat, HE⟩
-  imodintro; imodintro
-  icases ownI_close $$ [HP Hwsat HD Hown] with ⟨Hwsat, HE1⟩
-  · isplitl [Hwsat]; iassumption
-    isplitl [Hown]; iassumption
-    isplitl [HP]; iassumption
-    iassumption
-  isplitl [Hwsat]; iassumption
-  icases ownE_op disjoint_diff_right $$ [HE3 HE1] with HE1
-  · isplitl [HE1]; iassumption
-    iassumption
+  imodintro
+  icases ownI_close $$ [$HP $Hwsat $HD $Hown] with ⟨$, HE1⟩
+  icases ownE_op disjoint_diff_right $$ [$HE1 $HE3] with HE1
   rw [HNEQ]
-  icases ownE_op disjoint_diff_right $$ [HE1 HE] with HE
-  · isplitl [HE1]; iassumption
-    iassumption
+  icases ownE_op disjoint_diff_right $$ [$HE1 $HE] with HE
   rw [HEEQ]
-  isplitl [HE]; iassumption
-  apply true_intro
+  iframe
 
 @[rocq_alias own_inv_alloc]
 theorem own_inv_alloc (N : Namespace) (E : CoPset) (P : IProp GF) :
   ⊢ ▷ P ={E}=∗ own_inv N P := by
   simp only [own_inv, fupd, uPred_fupd]
   iintro HP ⟨Hw, HE⟩
-  imod ownI_alloc (.∈ (↑N : CoPset)) P $$ [HP Hw] with ⟨%i, %Hin, Hw, HI⟩
+  imod ownI_alloc (· ∈ (↑N : CoPset)) P $$ [HP Hw] with ⟨%i, %Hin, Hw, HI⟩
   · intro E; apply fresh_name
   · isplitl [Hw] <;> iassumption
-  · imodintro; imodintro
-    isplitl [Hw]; iassumption
-    isplitl [HE]; iassumption
-    iexists i
-    isplit
-    · ipure_intro; assumption
-    · iassumption
+  · imodintro; iframe
+    itrivial
 
 @[rocq_alias own_inv_alloc_open]
 theorem own_inv_alloc_open (N : Namespace) (E : CoPset) (P : IProp GF) (Hsub : ↑N ⊆ E) :
@@ -175,13 +184,13 @@ theorem own_inv_alloc_open (N : Namespace) (E : CoPset) (P : IProp GF) (Hsub : �
   ihave HE1 : ownE ({i} ∪ (nclose N \ {i})) $$ [HE1]
   · rw [HNEQ]; iexact HE1
   icases ownE_op disjoint_diff_right $$ HE1 with ⟨HEi, HENi⟩
-  imodintro; imodintro
+  imodintro
   ispecialize Hcont $$ HEi
   isplitl [Hcont]; iassumption
   isplitl [HEN]; iassumption
   isplitl [HI]
   · iexists i; isplit
-    · ipure_intro; assumption
+    · ipureintro; assumption
     · iexact HI
   iintro HP ⟨Hw, HE⟩
   icases ownI_close $$ [HP Hw HD] with ⟨Hwsat, HE1⟩
@@ -189,7 +198,7 @@ theorem own_inv_alloc_open (N : Namespace) (E : CoPset) (P : IProp GF) (Hsub : �
     isplitl [HI]; iassumption
     isplitl [HP]; iassumption
     iassumption
-  imodintro; imodintro
+  imodintro
   isplitl [Hwsat]; iassumption
   icases ownE_op disjoint_diff_right $$ [HENi HE1] with HE1
   · isplitl [HE1]; iassumption
@@ -238,46 +247,53 @@ end Allocation
 
 section Access
 
-open Iris Std LawfulSet
+open Iris Iris.Std LawfulSet
 
 variable {GF : BundledGFunctors} [InvGS_gen hlc GF]
 
 @[rocq_alias inv_acc]
-theorem inv_acc (E : CoPset) (N : Namespace) (P : IProp GF) (Hsub : ↑N ⊆ E) :
+theorem inv_acc {E : CoPset} {N : Namespace} {P : IProp GF} (Hsub : ↑N ⊆ E) :
     ⊢ inv N P ={E, E \ ↑N}=∗ ▷ P ∗ (▷ P ={E \ ↑N, E}=∗ True) := by
   simp only [inv]
   iintro #HI
   iapply HI $$ %E []
-  ipure_intro; assumption
+  ipureintro; assumption
 
 @[rocq_alias inv_acc_strong]
-theorem inv_acc_strong (E : CoPset) (N : Namespace) (P : IProp GF) (Hsub : ↑N ⊆ E) :
+theorem inv_acc_strong {E : CoPset} {N : Namespace} {P : IProp GF} (Hsub : ↑N ⊆ E) :
     ⊢ inv N P ={E, E \ ↑N}=∗ ▷ P ∗ ∀ E', ▷ P ={E', ↑N ∪ E'}=∗ True := by
   iintro Hinv
-  icases inv_acc ↑N N _ subset_refl $$ Hinv with H
+  icases inv_acc subset_refl $$ Hinv with H
   rw [diff_all]
-  icases fupd_mask_frame_r disjoint_diff_right (Ef := (E \ ↑N)) $$ H with H
+  icases fupd_mask_frame_right disjoint_diff_right (Ef := (E \ ↑N)) $$ H with H
   rw [union_empty_left, ←union_comm, ←diff_subset_decomp Hsub]
   imod H with ⟨HP, H⟩
   imodintro
   isplitl [HP]; iassumption
   iintro %E' HP
   ispecialize H $$ HP
-  icases fupd_mask_frame_r disjoint_empty_left (Ef := E') $$ H with H
+  icases fupd_mask_frame_right disjoint_empty_left (Ef := E') $$ H with H
   rw [union_empty_left]
-  imod H; imodintro
-  iexact H
+  imod H; imodintro; itrivial
 
 @[rocq_alias inv_acc_timeless]
-theorem inv_acc_timeless (E : CoPset) (N : Namespace) (P : IProp GF) [Timeless P] (Hsub : ↑N ⊆ E) :
+theorem inv_acc_timeless {E : CoPset} {N : Namespace} {P : IProp GF} [Timeless P] (Hsub : ↑N ⊆ E) :
     ⊢ inv N P ={E, E \ ↑N}=∗ P ∗ (P ={E \ ↑N, E}=∗ True) := by
   iintro HI
-  imod inv_acc _ _ _ Hsub $$ HI with ⟨>HP, H⟩
+  imod inv_acc Hsub $$ HI with ⟨>HP, H⟩
   imodintro
   isplitl [HP]; iassumption
   iintro HP
   iapply H
   inext; iassumption
+
+theorem inv_open_fupd {E : CoPset} {N : Namespace} {P : IProp GF} (Hsub : ↑N ⊆ E) :
+    ⊢ inv N P -∗ (▷ P ∗ Q ={E \ N}=∗ P ∗ R) -∗ Q ={E}=∗ R := by
+  iintro #Hinv H HQ
+  imod inv_acc Hsub $$ Hinv with ⟨HP, Hclose⟩
+  imod H $$ [$] with ⟨HP, HR⟩; iframe
+  imod Hclose $$ [$HP] with -
+  itrivial
 
 end Access
 
@@ -318,7 +334,7 @@ end Modification
 
 section Combination
 
-open Iris Std LawfulSet
+open Iris Iris.Std LawfulSet
 
 variable {GF : BundledGFunctors} [InvGS_gen hlc GF]
 
@@ -330,10 +346,10 @@ theorem inv_combine (N1 N2 N : Namespace) (P Q : IProp GF) (Hdisj : N1 ## N2)
   imodintro
   iintro %E %Hsub'
   imod HI1 $$ %E [] with ⟨HP, H1⟩
-  · ipure_intro
+  · ipureintro
     exact subset_trans (subset_trans union_subset_left Hsub) Hsub'
   imod HI2 $$ %(E \ ↑N1) [] with ⟨HQ, H2⟩
-  · ipure_intro
+  · ipureintro
     intro x; simp only [mem_diff]
     specialize Hsub x; simp only [mem_union] at Hsub
     specialize Hsub' x
