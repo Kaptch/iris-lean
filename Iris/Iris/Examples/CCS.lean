@@ -257,7 +257,9 @@ theorem steps_coalg_mem_iff_step (p : Stmt N) (a : Act) (q : Stmt N) :
 noncomputable def step_coalg (σ : Decl N) : Stmt N -n> ProcF Act (Stmt N) (Stmt N) :=
   proc_later_embed (steps_coalg' σ)
 
-abbrev Equiv (σ : Decl N) (p q : Stmt N) := Bisimilar (step_coalg σ) (step_coalg σ) p q
+noncomputable abbrev Equiv [Sbi PROP] [BILaterContractive PROP]
+    (σ : Decl N) (p q : Stmt N) : PROP :=
+  bisimilar (step_coalg σ) (step_coalg σ) p q
 
 scoped notation:50 p:51 " ~<" σ ">~ " q:51 => Equiv σ p q
 
@@ -271,8 +273,8 @@ abbrev D1 := Proc1 Act
 noncomputable def final_sem (σ : Decl N) : Stmt N -n> D := final_homo (step_coalg σ)
 omit hGD in
 /-- This is automatically fully abstract with respect to the bisimilarity on step co-algebras -/
-theorem final_sem_eq_iff (p q : Stmt N)
-  : p ~<σ>~ q ↔ final_sem σ p = final_sem σ q :=
+theorem final_sem_eq_iff [Sbi PROP] [BILaterContractive PROP] (p q : Stmt N) :
+    p ~<σ>~ q ⊣⊢@{PROP} final_sem σ p ≡ final_sem σ q :=
     final_fully_abstract (step_coalg σ) (step_coalg σ) p q
 
 noncomputable def nilD : D := fold none
@@ -788,56 +790,89 @@ theorem denote_is_final (σ : Decl N) [hGD : GuardedDecl σ] :
 
 /-! ## guarded CCS algebraic laws up to bisimilarity -/
 
+variable [Sbi PROP] [BILaterContractive PROP]
+
 theorem denote_eq_iff (p q : Stmt N) :
-    p ~<σ>~ q ↔ denote σ p = denote σ q := by
-  simp only [denote_is_final σ, final_sem_eq_iff]
+    p ~<σ>~ q ⊣⊢@{PROP} denote σ p ≡ denote σ q := by
+  rw [← denote_is_final σ]
+  apply final_sem_eq_iff
 
 theorem sum_comm (p q : Stmt N) :
-    (p ⊕ q) ~<σ>~ (q ⊕ p) :=
-  (denote_eq_iff _ _).mpr (sumD_comm (denote σ p) (denote σ q))
+    ⊢@{PROP} (p ⊕ q) ~<σ>~ (q ⊕ p) := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (sumD_comm (denote σ p) (denote σ q))
 
 theorem sum_assoc (p q r : Stmt N) :
-    ((p ⊕ q) ⊕ r) ~<σ>~ (p ⊕ (q ⊕ r)) :=
-  (denote_eq_iff _ _).mpr (sumD_assoc (denote σ p) (denote σ q) (denote σ r))
+    ⊢@{PROP} ((p ⊕ q) ⊕ r) ~<σ>~ (p ⊕ (q ⊕ r)) := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (sumD_assoc (denote σ p) (denote σ q) (denote σ r))
 
 theorem sum_idem (p : Stmt N) :
-    (p ⊕ p) ~<σ>~ p :=
-  (denote_eq_iff _ _).mpr (sumD_idem (denote σ p))
+    ⊢@{PROP} (p ⊕ p) ~<σ>~ p := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (sumD_idem (denote σ p))
 
 theorem sum_nil (p : Stmt N) :
-    (p ⊕ nil) ~<σ>~ p :=
-  (denote_eq_iff _ _).mpr (sumD_nil (denote σ p))
+    ⊢@{PROP} (p ⊕ nil) ~<σ>~ p := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (sumD_nil (denote σ p))
 
 theorem par_comm (p q : Stmt N) :
-    p ∥ q ~<σ>~ q ∥ p :=
-  (denote_eq_iff _ _).mpr (parD_comm (denote σ p) (denote σ q))
+    ⊢@{PROP} (p ∥ q) ~<σ>~ (q ∥ p) := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (parD_comm (denote σ p) (denote σ q))
 
 theorem par_nil (p : Stmt N) :
-    p ∥ nil ~<σ>~ p :=
-  (denote_eq_iff _ _).mpr (parD_nil (denote σ p))
+    ⊢@{PROP} (p ∥ nil) ~<σ>~ p := by
+  iapply denote_eq_iff
+  exact internalEq.of_equiv (parD_nil (denote σ p))
 
 /-! ## Congruence of guarded CCS operators -/
 
-theorem sum_congr {p p' q q' : Stmt N}
-    (hp : p ~<σ>~ p') (hq : q ~<σ>~ q') : (p ⊕ q) ~<σ>~ (p' ⊕ q') :=
-  (denote_eq_iff _ _).mpr <|
-    congrArg sumD (Prod.ext ((denote_eq_iff _ _).mp hp) ((denote_eq_iff _ _).mp hq))
+theorem sum_congr {p p' q q' : Stmt N} :
+    (p ~<σ>~ p') ∗ (q ~<σ>~ q') ⊢@{PROP} (p ⊕ q) ~<σ>~ (p' ⊕ q') := by
+  iintro ⟨Hp, Hq⟩
+  iapply denote_eq_iff
+  ieval (change _ ⊢@{PROP} sumD (denote σ p, denote σ q) ≡ sumD (denote σ p', denote σ q'))
+  iapply internalEq.of_internalEquiv_ne
+  iapply prod_equivI
+  isplit
+  · iapply denote_eq_iff $$ Hp
+  · iapply denote_eq_iff $$ Hq
 
-theorem par_congr {p p' q q' : Stmt N}
-    (hp : p ~<σ>~ p') (hq : q ~<σ>~ q') : p ∥ q ~<σ>~ p' ∥ q' :=
-  (denote_eq_iff _ _).mpr <|
-    congrArg parD (Prod.ext ((denote_eq_iff _ _).mp hp) ((denote_eq_iff _ _).mp hq))
+theorem par_congr {p p' q q' : Stmt N} :
+    (p ~<σ>~ p') ∗ (q ~<σ>~ q') ⊢@{PROP} (p ∥ q) ~<σ>~ (p' ∥ q') := by
+  iintro ⟨Hp, Hq⟩
+  iapply denote_eq_iff
+  ieval (change _ ⊢@{PROP} parD (denote σ p, denote σ q) ≡ parD (denote σ p', denote σ q'))
+  iapply internalEq.of_internalEquiv_ne
+  iapply prod_equivI
+  isplit
+  · iapply denote_eq_iff $$ Hp
+  · iapply denote_eq_iff $$ Hq
 
-theorem act_congr (a : Act) {p q : Stmt N}
-    (h : p ~<σ>~ q) : a ·· p ~<σ>~ a ·· q :=
-  (denote_eq_iff _ _).mpr (congrArg (actD a) ((denote_eq_iff _ _).mp h))
+theorem act_congr (a : Act) {p q : Stmt N} :
+    p ~<σ>~ q ⊢@{PROP} a ·· p ~<σ>~ a ·· q := by
+  iintro H
+  iapply denote_eq_iff
+  ieval (change _ ⊢@{PROP} actD a (denote σ p) ≡ actD a (denote σ q))
+  iapply internalEq.of_internalEquiv_ne
+  iapply denote_eq_iff $$ H
 
-theorem restrict_congr (c : Chan) {p q : Stmt N}
-    (h : p ~<σ>~ q) : p \ c ~<σ>~ q \ c :=
-  (denote_eq_iff _ _).mpr (congrArg (restrictD c) ((denote_eq_iff _ _).mp h))
+theorem restrict_congr (c : Chan) {p q : Stmt N} :
+    p ~<σ>~ q ⊢@{PROP} p \ c ~<σ>~ q \ c := by
+  iintro H
+  iapply denote_eq_iff
+  ieval (change _ ⊢@{PROP} restrictD c (denote σ p) ≡ restrictD c (denote σ q))
+  iapply internalEq.of_internalEquiv_ne
+  iapply denote_eq_iff $$ H
 
-theorem relabel_congr (r : Relabel) {p q : Stmt N}
-    (h : p ~<σ>~ q) : p [r] ~<σ>~ q [r] :=
-  (denote_eq_iff _ _).mpr (congrArg (relabelD r) ((denote_eq_iff _ _).mp h))
+theorem relabel_congr (r : Relabel) {p q : Stmt N} :
+    p ~<σ>~ q ⊢@{PROP} p [r] ~<σ>~ q [r] := by
+  iintro H
+  iapply denote_eq_iff
+  ieval (change _ ⊢@{PROP} relabelD r (denote σ p) ≡ relabelD r (denote σ q))
+  iapply internalEq.of_internalEquiv_ne
+  iapply denote_eq_iff $$ H
 
 end Iris.Examples.GCSS
