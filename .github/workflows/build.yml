@@ -17,39 +17,48 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: leanprover/lean-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: leanprover/lean-action@f061402b660e0c34644504b324e830f2991d4865 # v1.6.1
         with:
           lake-package-directory: Iris
           build-args: "--wfail"
+          test: true
+          lint: true
+      - name: Check Iris.lean, Init.lean and other entry-point module imports
+        working-directory: Iris
+        run: lake exe check-imports Iris
       - name: Dump porting data
         working-directory: Iris
         run: lake exe dumpPortingData
       - name: Upload porting_data.json
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: porting-data
           path: Iris/.lake/porting_data.json
           retention-days: 1
 
   build-math:
-    needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: leanprover/lean-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: leanprover/lean-action@f061402b660e0c34644504b324e830f2991d4865 # v1.6.1
         with:
           lake-package-directory: IrisMath
           use-mathlib-cache: true
           build-args: "--wfail"
+          test: true
+          lint: true
+      - name: Check that all modules are imported by IrisMath.lean
+        working-directory: IrisMath
+        run: lake exe check-imports --entry-points-only IrisMath
 
   report:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Download porting_data.json
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: porting-data
           path: Iris/.lake
@@ -59,7 +68,7 @@ jobs:
           sha=$(cat scripts/ROCQ_REVISION)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Cache Rocq definitions
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: Iris/.lake/iris-rocq-cache
           key: rocq-defs-${{ steps.rocq-commit.outputs.sha }}
@@ -68,24 +77,26 @@ jobs:
           mkdir -p _site
           python3 scripts/check_porting.py --no-build --format html --lean-rev "${{ github.sha }}" -o _site/index.html
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
 
   check-stale:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Download porting_data.json
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: porting-data
           path: Iris/.lake
       - name: Read pinned Rocq commit
         id: rocq-commit
-        run: echo "sha=$(cat scripts/ROCQ_REVISION)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha=$(cat scripts/ROCQ_REVISION)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Cache Rocq definitions
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: Iris/.lake/iris-rocq-cache
           key: rocq-defs-${{ steps.rocq-commit.outputs.sha }}
@@ -115,7 +126,8 @@ jobs:
           exit 1
 
   deploy:
-    if: github.ref == 'refs/heads/master'
+     # we disable deploy for forks to prevent spurious CI failures
+    if: github.ref == 'refs/heads/master' && github.repository == 'leanprover-community/iris-lean'
     needs: report
     runs-on: ubuntu-latest
     permissions:
@@ -127,4 +139,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

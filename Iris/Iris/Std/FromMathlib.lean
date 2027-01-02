@@ -1,12 +1,12 @@
 /-
-Copyright (c) 2026 Zongyuan Liu, Markus de Medeiros. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Zongyuan Liu, Markus de Medeiros
 -/
 module
 
-@[expose] public section
-
-module
+public import Batteries.Data.List.Basic
+public import Iris.Init
 
 @[expose] public section
 
@@ -55,6 +55,113 @@ theorem Nodup.map_on {f : α → β} (H : ∀ x ∈ l, ∀ y ∈ l, f x = f y �
 
 /-- NB. Copied from Mathlib -/
 theorem Nodup.filter (p : α → Bool) {l} : List.Nodup l → List.Nodup (List.filter p l) := by
-  simpa using List.Pairwise.filter p
+  simpa using! List.Pairwise.filter p
+
+inductive Relation.ReflTransGen (r : α → α → Prop) (a : α) : α → Prop
+  | refl : ReflTransGen r a a
+  | tail {b c : α} : ReflTransGen r a b → r b c → ReflTransGen r a c
+
+namespace Relation.ReflTransGen
+
+theorem head (hab : r a b) (hbc : ReflTransGen r b c) : ReflTransGen r a c := by
+  induction hbc with
+  | refl => exact refl.tail hab
+  | tail _ hcd hac => exact hac.tail hcd
+
+@[elab_as_elim]
+theorem head_induction_on {motive : ∀ a : α, ReflTransGen r a b → Prop} {a : α}
+    (h : ReflTransGen r a b) (refl : motive b refl)
+    (head : ∀ {a c} (h' : r a c) (h : ReflTransGen r c b), motive c h → motive a (h.head h')) :
+    motive a h := by
+  induction h with
+  | refl => exact refl
+  | @tail b c _ hbc ih =>
+  apply ih
+  · exact head hbc _ refl
+  · exact fun h1 h2 ↦ head h1 (h2.tail hbc)
+
+theorem cases_head (h : ReflTransGen r a b) : a = b ∨ ∃ c, r a c ∧ ReflTransGen r c b := by
+  induction h using ReflTransGen.head_induction_on <;> grind
+
+theorem trans (hab : ReflTransGen r a b) (hbc : ReflTransGen r b c) : ReflTransGen r a c := by
+  induction hbc with
+  | refl => exact hab
+  | tail _ hcd ih => exact ih.tail hcd
+
+/-- NB. Copied from Mathlib -/
+instance {α} {r : α → α → Prop} :
+    Trans (ReflTransGen r) (ReflTransGen r) (ReflTransGen r) := ⟨trans⟩
+
+/-- NB. Copied from Mathlib -/
+theorem single (hab : r a b) : ReflTransGen r a b :=
+  refl.tail hab
+
+end Relation.ReflTransGen
+
+/-! ### Lemmas about `Relation.TransGen` (defined in Lean core, `Init.Core`).
+
+The transitive closure itself is in `_root_.Relation.TransGen`; we add a few
+helper lemmas here under `FromMathlib.Relation.TransGen` (mirroring Mathlib's
+names without colliding when Mathlib is also imported), bridging to our local
+`FromMathlib.Relation.ReflTransGen`. -/
+
+namespace Relation.TransGen
+
+/-- NB. Copied from Mathlib -/
+theorem to_reflTransGen {α} {r : α → α → Prop} {a b}
+    (h : _root_.Relation.TransGen r a b) : Relation.ReflTransGen r a b := by
+  induction h with
+  | single h => exact Relation.ReflTransGen.single h
+  | tail _ bc ab => exact Relation.ReflTransGen.tail ab bc
+
+/-- NB. Copied from Mathlib -/
+theorem trans_left {α} {r : α → α → Prop} {a b c}
+    (hab : _root_.Relation.TransGen r a b) (hbc : Relation.ReflTransGen r b c) :
+    _root_.Relation.TransGen r a c := by
+  induction hbc with
+  | refl => exact hab
+  | tail _ hcd hac => exact hac.tail hcd
+
+/-- NB. Copied from Mathlib -/
+theorem head' {α} {r : α → α → Prop} {a b c}
+    (hab : r a b) (hbc : Relation.ReflTransGen r b c) :
+    _root_.Relation.TransGen r a c :=
+  trans_left (.single hab) hbc
+
+/-- NB. Copied from Mathlib -/
+theorem head {α} {r : α → α → Prop} {a b c}
+    (hab : r a b) (hbc : _root_.Relation.TransGen r b c) :
+    _root_.Relation.TransGen r a c :=
+  head' hab (to_reflTransGen hbc)
+
+end Relation.TransGen
+
+namespace List
+
+@[grind .]
+theorem forall₂_zip : ∀ {l₁ l₂}, List.Forall₂ R l₁ l₂ → ∀ {a b}, (a, b) ∈ l₁.zip l₂ → R a b
+  | _, _, List.Forall₂.cons h₁ h₂, x, y, hx => by
+    rw [List.zip, List.zipWith, List.mem_cons] at hx
+    match hx with
+    | Or.inl rfl => exact h₁
+    | Or.inr h₃ => exact forall₂_zip h₂ h₃
+
+
+@[elab_as_elim]
+def reverseCases {motive : List α → Sort _} (nil : motive [])
+    (append_singleton : ∀ (l : List α) (a : α), motive (l ++ [a])) : ∀ l, motive l
+  | [] => nil
+  | a :: l => (List.dropLast_concat_getLast (List.cons_ne_nil a l)) ▸
+    append_singleton _ _
+
+@[elab_as_elim]
+def reverseRec {motive : List α → Sort _} (nil : motive [])
+    (append_singleton : ∀ (l : List α) (a : α), motive l → motive (l ++ [a])) : ∀ l, motive l
+  | [] => nil
+  | a :: l => (List.dropLast_concat_getLast (List.cons_ne_nil a l)) ▸
+    append_singleton _ _ (List.reverseRec nil append_singleton (a :: l).dropLast)
+  termination_by l => l.length
+
+end List
 
 end FromMathlib

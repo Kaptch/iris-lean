@@ -1,9 +1,11 @@
 /-
-Copyright (c) 2022 Lars König. All rights reserved.
+Copyright (c) The Iris-Lean Contributors
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Lars König
 -/
 module
+
+public import Iris.Init
 
 @[expose] public section
 
@@ -19,20 +21,8 @@ export Top (top)
 
 notation "⊤" => top
 
-/-- Require that a relation `R` on `a` is reflexive. -/
-class Reflexive (R : Relation α) where
-  refl {x : α} : R x x
-export Reflexive (refl)
-attribute [simp] refl
-
-/-- Require that a relation `R` on `α` is transitive. -/
-class Transitive (R : Relation α) where
-  trans {x y z : α} : R x y → R y z → R x z
-export Transitive (trans)
-
-/-- Require that a relation `R` on `α` is a preorder, i.e. that it is reflexive and transitive. -/
-class Preorder (R : Relation α) extends Reflexive R, Transitive R
-
+/-- Require that a relation `R` on `α` is a strict order, i.e. that it is irreflexive and transitive. -/
+class IsStrictOrder (R : Relation α) extends Std.Irrefl R, Trans R R R
 
 /-- Require that a binary function `f` on `α` is idempotent in a relation `R` on `α`. -/
 class Idempotent (R : Relation α) (f : α → α → α) where
@@ -55,6 +45,14 @@ relation `R` on `α`. -/
 class RightId (R : Relation α) (i : α) (f : α → α → α) where
   right_id {x : α} : R (f x i) x
 export RightId (right_id)
+
+class LeftAbsorb (R : Relation α) (i : α) (f : α → α → α) where
+  left_absorb {x : α} : R (f i x) i
+export LeftAbsorb (left_absorb)
+
+class RightAbsorb (R : Relation α) (i : α) (f : α → α → α) where
+  right_absorb {x : α} : R (f x i) i
+export RightAbsorb (right_absorb)
 
 /-- Require that a binary function `f` on `α` is associative in a relation `R` on `α`. -/
 class Associative (R : Relation α) (f : α → α → α) where
