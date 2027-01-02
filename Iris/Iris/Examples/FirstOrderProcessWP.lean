@@ -4,16 +4,18 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Iris.BI.Lib.MonoList
+public import Iris.Algebra.Excl
+public import Iris.Instances.IProp
+public import Iris.ProofMode
 public import Iris.Examples.FirstOrderProcesses
 
 /-!
 # First-order weakest preconditions
 
-A caller owns the current trace and supplies it to the step rule of the precondition.
-Each labeled edge extends that trace and checks the monitor on the new history.
-An unlabeled tick only guards the continuation. A return checks the value
-postcondition at the current history, leaving trace ownership with the caller.
+The state interpretation pairs exclusive ownership of the newest-first trace with a
+pure invariant relating the process to its history. Each labeled step extends the
+trace and checks the monitor on the new history. Ticks preserve the trace, and
+returns check the value postcondition at the final history.
 -/
 
 public section
@@ -24,57 +26,51 @@ open Iris BI OFE COFE
 
 section GhostState
 
-variable {GF : BundledGFunctors} {Label : Type} [MonoListG GF Label]
+/-- Ghost state for a single, exclusively owned trace. -/
+class TraceG (GF : BundledGFunctors) (Label : Type) where
+  elem : ElemG GF (constOF (Excl (DiscreteO (List Label))))
+
+attribute [reducible, instance] TraceG.elem
+
+/-- The ghost name of the trace in the current proof context. -/
+class TraceName (Label : Type) where
+  name : GName
+
+variable {GF : BundledGFunctors} {Label : Type} [TraceG GF Label]
+variable [trace : TraceName Label]
 local bi (IProp GF)
 
-/-- Full authority over a newest-first trace. The underlying log is chronological. -/
-@[expose] def TraceOwn (γ : GName) (tr : List Label) : IProp GF :=
-  MonoList.auth_own γ (.own 1) tr.reverse
+/-- Exclusive ownership of the entire newest-first trace. -/
+@[expose] def TraceOwn (tr : List Label) : IProp GF :=
+  iOwn (E := TraceG.elem) trace.name (Excl.excl (DiscreteO.mk tr))
 
-/-- A persistent snapshot of the trace at an earlier point in the run. -/
-@[expose] def TraceSeen (γ : GName) (tr : List Label) : IProp GF :=
-  MonoList.lb_own γ tr.reverse
-
-instance (γ : GName) (tr : List Label) : Persistent (TraceSeen (GF := GF) γ tr) := by
-  unfold TraceSeen
-  infer_instance
-
+omit [TraceName Label] in
 theorem trace_alloc :
-    ⊢ |==> (∃ γ, TraceOwn (GF := GF) γ ([] : List Label) ∗ TraceSeen γ ([] : List Label)) :=
-  MonoList.own_alloc []
-
-theorem trace_seen (γ : GName) (tr : List Label) :
-    TraceOwn (GF := GF) γ tr ⊢ TraceSeen γ tr := by
-  unfold TraceOwn TraceSeen
-  iintro H
-  iapply MonoList.lb_own_get $$ H
-
-theorem trace_exclusive (γ : GName) (tr₁ tr₂ : List Label) :
-    TraceOwn (GF := GF) γ tr₁ ∗ TraceOwn γ tr₂ ⊢ False := by
+    ⊢ |==> (∃ name : TraceName Label, letI := name; TraceOwn (GF := GF) ([] : List Label)) := by
+  imod iOwn_alloc (E := TraceG.elem (Label := Label)) (Excl.excl (DiscreteO.mk [])) trivial with ⟨%γ, Hown⟩
+  imodintro
+  iexists (⟨γ⟩ : TraceName Label)
   unfold TraceOwn
-  iintro ⟨H₁, H₂⟩
-  iapply MonoList.auth_own_exclusive $$ H₁ H₂
+  iexact Hown
 
-theorem trace_seen_suffix (γ : GName) (tr old : List Label) :
-    TraceOwn (GF := GF) γ tr ∗ TraceSeen γ old ⊢ ⌜∃ newer, tr = newer ++ old⌝ := by
-  unfold TraceOwn TraceSeen
-  iintro ⟨Hown, Hseen⟩
-  ihave %h := MonoList.auth_lb_own_valid γ (.own 1) tr.reverse old.reverse $$ Hown Hseen
-  obtain ⟨more, hmore⟩ := h.2
-  ipureintro
-  exact ⟨more.reverse, by simpa using (congrArg List.reverse hmore).symm⟩
+theorem trace_exclusive (tr₁ tr₂ : List Label) :
+    TraceOwn (GF := GF) tr₁ ∗ TraceOwn tr₂ ⊢ False := by
+  unfold TraceOwn
+  iintro H
+  ihave H := iOwn_cmraValid_op $$ H
+  icases internalCmraValid_discrete $$ H with %h
+  exact h.elim
 
-theorem trace_push (γ : GName) (tr : List Label) (a : Label) :
-    ⊢ TraceOwn (GF := GF) γ tr ==∗ (TraceOwn γ (a :: tr) ∗ TraceSeen γ (a :: tr)) := by
-  simpa only [TraceOwn, TraceSeen, List.reverse_cons] using
-    (MonoList.auth_own_update_app (GF := GF) γ (l := tr.reverse) [a])
+theorem trace_push (tr : List Label) (a : Label) :
+    TraceOwn (GF := GF) tr ⊢ |==> TraceOwn (a :: tr) :=
+  iOwn_update (Update.exclusive trivial)
 
 end GhostState
 
 section WeakestPre
 
 variable {GF : BundledGFunctors} {Value Label : Type}
-variable [COFE Value] [COFE Label] [Inhabited Label] [MonoListG GF Label]
+variable [COFE Value] [COFE Label] [Inhabited Label] [TraceG GF Label]
 local bi (IProp GF)
 
 /-- Which runs must satisfy the partial safety specification. -/
@@ -82,208 +78,212 @@ inductive TraceChoice where
   | demonic
   | angelic
 
-variable (γ : GName) (Mon : List Label -n> IProp GF)
-variable (VP : List Label -n> (Value → IProp GF))
+variable [TraceName Label]
+variable (Inv : Proc Value Label → List Label → Prop)
+variable (Mon : List Label -n> IProp GF) (VP : List Label -n> (Value → IProp GF))
+
+/-- The state interpretation for a process and its current history. -/
+@[expose] def TraceState (p : Proc Value Label) (tr : List Label) : IProp GF :=
+  iprop(TraceOwn tr ∗ ⌜Inv p tr⌝)
 
 /-- The state transition and monitor obligation of a single labeled edge. -/
-@[expose] def traceStep (R : List Label → Proc Value Label → IProp GF)
+noncomputable abbrev traceStep (R : Proc Value Label → IProp GF)
     (tr : List Label) (a : Label) (q : Proc Value Label) : IProp GF :=
-  iprop(TraceOwn γ tr -∗ |==> (TraceOwn γ (a :: tr) ∗ Mon (a :: tr) ∗ ▷ R (a :: tr) q))
+  iprop(|==> (TraceState Inv q (a :: tr) ∗ Mon (a :: tr) ∗ ▷ R q))
 
 @[expose] noncomputable def traceWPPre (choice : TraceChoice)
-    (R : List Label → Proc Value Label → IProp GF)
-    (tr : List Label) (p : Proc Value Label) : IProp GF :=
+    (R : Proc Value Label → IProp GF) (p : Proc Value Label) : IProp GF :=
   match unfold p with
-  | .inl v => VP tr v
-  | .inr (.inl q) => iprop(▷ R tr q.car)
-  | .inr (.inr s) =>
+  | .inl v => iprop(∀ tr, TraceState Inv p tr -∗ VP tr v)
+  | .inr (.inl q) => iprop(∀ tr, TraceState Inv p tr -∗
+      TraceState Inv q.car tr ∗ ▷ R q.car)
+  | .inr (.inr s) => iprop(∀ tr, TraceState Inv p tr -∗
     match choice with
     | .demonic => iprop(∀ (a : Label) (q : Later (Proc _ _)),
-        ⌜(a, q) ∈ s⌝ -∗ traceStep γ Mon R tr a q.car)
+        ⌜(a, q) ∈ s⌝ -∗ traceStep Inv Mon R tr a q.car)
     | .angelic => iprop(∃ (a : Label) (q : Later (Proc _ _)),
-        ⌜(a, q) ∈ s⌝ ∗ traceStep γ Mon R tr a q.car)
+        ⌜(a, q) ∈ s⌝ ∗ traceStep Inv Mon R tr a q.car))
 
-instance : Contractive (traceWPPre γ Mon VP choice) where
+instance : Contractive (traceWPPre Inv Mon VP choice) where
   distLater_dist := by
-    intro n R R' h tr p
-    have hstep (a : Label) (q : Proc Value Label) :
-        traceStep γ Mon R tr a q ≡{n}≡ traceStep γ Mon R' tr a q := by
-      unfold traceStep
-      exact wand_ne.ne .rfl (bupd_ne.ne (sep_ne.ne .rfl (sep_ne.ne .rfl
-        (Contractive.distLater_dist (fun m hm => h m hm _ _)))))
+    intro n R R' h p
+    have hstep (tr : List Label) (a : Label) (q : Proc Value Label) :
+        traceStep Inv Mon R tr a q ≡{n}≡ traceStep Inv Mon R' tr a q :=
+      bupd_ne.ne (sep_ne.ne .rfl (sep_ne.ne .rfl
+        (Contractive.distLater_dist (fun m hm => h m hm q))))
     unfold traceWPPre
     split
     · exact .rfl
-    · exact Contractive.distLater_dist (fun m hm => h m hm _ _)
-    · split
-      · exact forall_ne fun a => forall_ne fun q => wand_ne.ne .rfl (hstep a q.car)
-      · exact exists_ne fun a => exists_ne fun q => sep_ne.ne .rfl (hstep a q.car)
+    · exact forall_ne fun _ => wand_ne.ne .rfl (sep_ne.ne .rfl
+        (Contractive.distLater_dist (fun m hm => h m hm _)))
+    · apply forall_ne
+      intro tr
+      apply wand_ne.ne .rfl
+      split
+      · exact forall_ne fun a => forall_ne fun q => wand_ne.ne .rfl (hstep tr a q.car)
+      · exact exists_ne fun a => exists_ne fun q => sep_ne.ne .rfl (hstep tr a q.car)
 
-@[expose] noncomputable def traceWP (choice : TraceChoice) : List Label → Proc Value Label → IProp GF :=
-  fixpoint (traceWPPre γ Mon VP choice)
+@[expose] noncomputable def traceWP (choice : TraceChoice) : Proc Value Label → IProp GF :=
+  fixpoint (traceWPPre Inv Mon VP choice)
 
 /-- Every run must pass the monitor after each label and satisfy the postcondition if it returns.
 A run that diverges while passing the monitor is safe. -/
-noncomputable abbrev wpaTrace := traceWP γ Mon VP .demonic
+noncomputable abbrev wpaTrace := traceWP Inv Mon VP .demonic
 
 /-- An angelic run must pass the monitor after each label and satisfy the postcondition if it
 returns. Guarded existential choice permits safe divergence. -/
-noncomputable abbrev wpeTrace := traceWP γ Mon VP .angelic
+noncomputable abbrev wpeTrace := traceWP Inv Mon VP .angelic
 
-theorem traceWP_unfold (choice : TraceChoice) (tr : List Label) (p : Proc Value Label) :
-    traceWP γ Mon VP choice tr p = traceWPPre γ Mon VP choice (traceWP γ Mon VP choice) tr p := by
+theorem traceWP_unfold (choice : TraceChoice) (p : Proc Value Label) :
+    traceWP Inv Mon VP choice p =
+      traceWPPre Inv Mon VP choice (traceWP Inv Mon VP choice) p := by
   unfold traceWP
-  exact congrArg (fun R => R tr p)
-    (fixpoint_unfold (traceWPPre γ Mon VP choice).toContractiveHom)
+  exact congrArg (fun R => R p) (fixpoint_unfold (traceWPPre Inv Mon VP choice).toContractiveHom)
 
-theorem traceWP_ret (choice : TraceChoice) (tr : List Label) (v : Value) :
-    traceWP γ Mon VP choice tr (Proc.Ret (Label := Label) v) = VP tr v := by
+theorem traceWP_ret (choice : TraceChoice) (v : Value) :
+    traceWP Inv Mon VP choice (Proc.Ret v) =
+      iprop(∀ tr, TraceState Inv (Proc.Ret v) tr -∗ VP tr v) := by
   conv => lhs; rw [traceWP_unfold]
   simp [traceWPPre, Proc.Ret, unfold_fold]
 
-theorem traceWP_tick (choice : TraceChoice) (tr : List Label) (q : Proc Value Label) :
-    traceWP γ Mon VP choice tr (Proc.Tick q) = iprop(▷ traceWP γ Mon VP choice tr q) := by
+theorem traceWP_tick (choice : TraceChoice) (q : Proc Value Label) :
+    traceWP Inv Mon VP choice (Proc.Tick q) =
+      iprop(∀ tr, TraceState Inv (Proc.Tick q) tr -∗ TraceState Inv q tr ∗
+        ▷ traceWP Inv Mon VP choice q) := by
   conv => lhs; rw [traceWP_unfold]
   simp [traceWPPre, Proc.Tick, Proc.Tau, unfold_fold]
 
-theorem wpaTrace_branch (tr : List Label) (s : Hyperspace (Label × Later (Proc Value Label))) :
-    wpaTrace γ Mon VP tr (Proc.Branch s) =
-      iprop(∀ (a : Label) (q : Later (Proc Value Label)),
-        ⌜(a, q) ∈ s⌝ -∗ traceStep γ Mon (wpaTrace γ Mon VP) tr a q.car) := by
+theorem wpaTrace_branch (s : Hyperspace (Label × Later (Proc Value Label))) :
+    wpaTrace Inv Mon VP (Proc.Branch s) =
+      iprop(∀ tr, TraceState Inv (Proc.Branch s) tr -∗ ∀ (a : Label) (q : Later (Proc Value Label)),
+        ⌜(a, q) ∈ s⌝ -∗ traceStep Inv Mon (wpaTrace Inv Mon VP) tr a q.car) := by
   conv => lhs; unfold wpaTrace; rw [traceWP_unfold]
   simp [traceWPPre, Proc.Branch, unfold_fold]
 
-theorem wpeTrace_branch (tr : List Label) (s : Hyperspace (Label × Later (Proc Value Label))) :
-    wpeTrace γ Mon VP tr (Proc.Branch s) =
-      iprop(∃ (a : Label) (q : Later (Proc Value Label)),
-        ⌜(a, q) ∈ s⌝ ∗ traceStep γ Mon (wpeTrace γ Mon VP) tr a q.car) := by
+theorem wpeTrace_branch (s : Hyperspace (Label × Later (Proc Value Label))) :
+    wpeTrace Inv Mon VP (Proc.Branch s) =
+      iprop(∀ tr, TraceState Inv (Proc.Branch s) tr -∗ ∃ (a : Label) (q : Later (Proc Value Label)),
+        ⌜(a, q) ∈ s⌝ ∗ traceStep Inv Mon (wpeTrace Inv Mon VP) tr a q.car) := by
   conv => lhs; unfold wpeTrace; rw [traceWP_unfold]
   simp [traceWPPre, Proc.Branch, unfold_fold]
 
-theorem traceStep_intro {R : List Label → Proc Value Label → IProp GF}
+theorem traceStep_intro {R : Proc Value Label → IProp GF}
     (tr : List Label) (a : Label) (q : Proc Value Label) :
-    (TraceSeen γ (a :: tr) -∗ Mon (a :: tr) ∗ ▷ R (a :: tr) q) ⊢ traceStep γ Mon R tr a q := by
-  apply wand_intro_left
-  apply (sep_mono_left (sep_emp.mpr.trans (wand_elim_swap (trace_push γ tr a)))).trans
-  apply bupd_frame_right.trans
-  apply bupd_mono
-  iintro ⟨⟨Hown, Hseen⟩, H⟩
-  ihave ⟨HM, HR⟩ := H $$ Hseen
-  iframe
+    TraceOwn tr ∗ (⌜Inv q (a :: tr)⌝ ∗ Mon (a :: tr) ∗ ▷ R q) ⊢
+      traceStep Inv Mon R tr a q := by
+  unfold traceStep TraceState
+  iintro ⟨Hown, %hinv, Hmon, Hwp⟩
+  imod trace_push tr a $$ Hown with Hown
+  imodintro
+  iframe %hinv Hown Hmon Hwp
 
-theorem traceStep_elim {R : List Label → Proc Value Label → IProp GF}
-    (tr : List Label) (a : Label) (q : Proc Value Label) :
-    TraceOwn γ tr ∗ traceStep γ Mon R tr a q ⊢
-      |==> (TraceOwn γ (a :: tr) ∗ TraceSeen γ (a :: tr) ∗ Mon (a :: tr) ∗ ▷ R (a :: tr) q) := by
-  apply (wand_elim_right (P := TraceOwn γ tr)).trans
-  apply bupd_mono
-  iintro ⟨Hown, HM, HR⟩
-  ihave #Hseen := trace_seen γ (a :: tr) $$ Hown
-  iframe Hown Hseen HM HR
+omit [TraceName Label] in
+/-- A fresh run starts with an empty trace satisfying the initial invariant. -/
+theorem traceWP_start (choice : TraceChoice) (p : Proc Value Label) (hinv : Inv p [])
+    (hwp : ∀ [TraceName Label], ⊢ traceWP Inv Mon VP choice p) :
+    ⊢ |==> (∃ name : TraceName Label, letI := name;
+      iprop(TraceState Inv p [] ∗ traceWP Inv Mon VP choice p)) := by
+  imod trace_alloc (Label := Label) with ⟨%name, Hown⟩
+  letI := name
+  imodintro
+  iexists name
+  unfold TraceState
+  iframe %hinv Hown
+  exact hwp
 
-/-- A fresh run starts with an empty trace and its initial snapshot. -/
-theorem traceWP_start (choice : TraceChoice) (p : Proc Value Label)
-    (h : ∀ γ', TraceSeen γ' ([] : List Label) ⊢ traceWP γ' Mon VP choice [] p) :
-    ⊢ |==> (∃ γ', TraceOwn γ' ([] : List Label) ∗ TraceSeen γ' ([] : List Label) ∗ traceWP γ' Mon VP choice [] p) := by
-  apply (trace_alloc (Label := Label)).trans
-  apply bupd_mono
-  iintro ⟨%γ', Hown, #Hseen⟩
-  iexists γ'
-  iframe Hown Hseen
-  iapply h γ' $$ Hseen
-
-theorem wpaTrace_branch_intro (tr : List Label)
-    (s : Hyperspace (Label × Later (Proc Value Label))) :
-    (∀ (a : Label) (q : Later (Proc Value Label)), ⌜(a, q) ∈ s⌝ -∗
-      TraceSeen γ (a :: tr) -∗ Mon (a :: tr) ∗ ▷ wpaTrace γ Mon VP (a :: tr) q.car) ⊢
-      wpaTrace γ Mon VP tr (Proc.Branch s) := by
+theorem wpaTrace_branch_intro (s : Hyperspace (Label × Later (Proc Value Label))) :
+    (∀ tr (a : Label) (q : Later (Proc Value Label)), ⌜Inv (Proc.Branch s) tr⌝ -∗ ⌜(a, q) ∈ s⌝ -∗
+      ⌜Inv q.car (a :: tr)⌝ ∗ Mon (a :: tr) ∗ ▷ wpaTrace Inv Mon VP q.car) ⊢
+      wpaTrace Inv Mon VP (Proc.Branch s) := by
   rw [wpaTrace_branch]
-  iintro H %a %q %h
-  iapply traceStep_intro
-  ispecialize H $$ %a %q %h
-  iexact H
+  unfold TraceState
+  iintro H %tr ⟨Hown, %hinv⟩ %a %q %hmem
+  iapply traceStep_intro $$ [$Hown H]
+  iapply H $$ %tr %a %q %hinv %hmem
 
-theorem wpeTrace_branch_intro (tr : List Label) {a : Label} {q : Later (Proc Value Label)}
+theorem wpeTrace_branch_intro {a : Label} {q : Later (Proc Value Label)}
     {s : Hyperspace (Label × Later (Proc Value Label))} (h : (a, q) ∈ s) :
-    (TraceSeen γ (a :: tr) -∗ Mon (a :: tr) ∗ ▷ wpeTrace γ Mon VP (a :: tr) q.car) ⊢
-      wpeTrace γ Mon VP tr (Proc.Branch s) := by
+    (∀ tr, ⌜Inv (Proc.Branch s) tr⌝ -∗
+      ⌜Inv q.car (a :: tr)⌝ ∗ Mon (a :: tr) ∗ ▷ wpeTrace Inv Mon VP q.car) ⊢
+      wpeTrace Inv Mon VP (Proc.Branch s) := by
   rw [wpeTrace_branch]
-  iintro H
+  unfold TraceState
+  iintro H %tr ⟨Hown, %hinv⟩
   iexists a, q
   iframe %h
-  iapply traceStep_intro $$ H
+  iapply traceStep_intro $$ [$Hown H]
+  iapply H $$ %tr %hinv
 
-theorem traceWP_act (choice : TraceChoice) (tr : List Label) (a : Label) (q : Proc Value Label) :
-    traceWP γ Mon VP choice tr (act a q) =
-      traceStep γ Mon (traceWP γ Mon VP choice) tr a q := by
+theorem traceWP_act (choice : TraceChoice) (a : Label) (q : Proc Value Label) :
+    traceWP Inv Mon VP choice (act a q) =
+      iprop(∀ tr, TraceState Inv (act a q) tr -∗
+        traceStep Inv Mon (traceWP Inv Mon VP choice) tr a q) := by
+  unfold act
   apply BIBase.BiEntails.to_eq
   cases choice
-  · change wpaTrace γ Mon VP tr (Proc.Branch (one_succ a q)) ⊣⊢ _
+  · change wpaTrace Inv Mon VP (Proc.Branch (one_succ a q)) ⊣⊢ _
     rw [wpaTrace_branch]
     constructor
-    · iintro H
-      ispecialize H $$ %a %(Later.next q) %(Hyperspace.mem_singleton _ _ |>.mpr rfl)
-      iexact H
-    · iintro H %b %r %hmem
-      have h := (Hyperspace.mem_singleton _ _).mp hmem
-      cases h
-      iexact H
-  · change wpeTrace γ Mon VP tr (Proc.Branch (one_succ a q)) ⊣⊢ _
+    · iintro H %tr Hstate
+      iapply H $$ %tr Hstate %a %(Later.next q) %(Hyperspace.mem_singleton _ _ |>.mpr rfl)
+    · iintro H %tr Hstate %b %r %hmem
+      cases (Hyperspace.mem_singleton _ _).mp hmem
+      iapply H $$ %tr Hstate
+  · change wpeTrace Inv Mon VP (Proc.Branch (one_succ a q)) ⊣⊢ _
     rw [wpeTrace_branch]
     constructor
-    · iintro ⟨%b, %r, %hmem, H⟩
-      have h := (Hyperspace.mem_singleton _ _).mp hmem
-      cases h
+    · iintro H %tr Hstate
+      icases H $$ %tr Hstate with ⟨%b, %r, %hmem, H⟩
+      cases (Hyperspace.mem_singleton _ _).mp hmem
       iexact H
-    · iintro H
+    · iintro H %tr Hstate
       iexists a, Later.next q
-      iframe H
-      ipureintro
-      exact (Hyperspace.mem_singleton _ _).mpr rfl
+      have hmem : (a, Later.next q) ∈ one_succ a q := (Hyperspace.mem_singleton ..).mpr rfl
+      iframe %hmem
+      iapply H $$ %tr Hstate
 
-theorem traceWP_act_intro (choice : TraceChoice) (tr : List Label) (a : Label)
-    (q : Proc Value Label) :
-    (TraceSeen γ (a :: tr) -∗ Mon (a :: tr) ∗ ▷ traceWP γ Mon VP choice (a :: tr) q) ⊢
-      traceWP γ Mon VP choice tr (act a q) := by
+theorem traceWP_act_intro (choice : TraceChoice) (a : Label) (q : Proc Value Label) :
+    (∀ tr, ⌜Inv (act a q) tr⌝ -∗
+      ⌜Inv q (a :: tr)⌝ ∗ Mon (a :: tr) ∗ ▷ traceWP Inv Mon VP choice q) ⊢
+      traceWP Inv Mon VP choice (act a q) := by
   rw [traceWP_act]
-  exact traceStep_intro γ Mon tr a q
+  unfold TraceState
+  iintro H %tr ⟨Hown, %hinv⟩
+  iapply traceStep_intro $$ [$Hown H]
+  iapply H $$ %tr %hinv
 
 theorem wpaTrace_step_elim {p q : Proc Value Label} {a : Label} (tr : List Label)
     (h : ⊢ trans unfold p a (Later.next q)) :
-    TraceOwn γ tr ∗ wpaTrace γ Mon VP tr p ⊢
-      |==> (TraceOwn γ (a :: tr) ∗ TraceSeen γ (a :: tr) ∗ Mon (a :: tr) ∗
-        ▷ wpaTrace γ Mon VP (a :: tr) q) := by
+    TraceState Inv p tr ∗ wpaTrace Inv Mon VP p ⊢
+      traceStep Inv Mon (wpaTrace Inv Mon VP) tr a q := by
   obtain ⟨s, hunf, hmem⟩ := (trans_valid_iff unfold p a (Later.next q)).mp h
   have hp : p = Proc.Branch s := by
     apply unfold_inj
     simpa [Proc.Branch, unfold_fold] using hunf
   rw [hp, wpaTrace_branch]
-  iintro ⟨Hown, H⟩
-  ispecialize H $$ %a %(Later.next q) %hmem
-  iapply traceStep_elim $$ [$Hown $H]
+  iintro ⟨Hstate, H⟩
+  iapply H $$ %tr Hstate %a %(Later.next q) %hmem
 
-theorem wpeTrace_step_intro {p q : Proc Value Label} {a : Label} (tr : List Label)
+theorem wpeTrace_step_intro {p q : Proc Value Label} {a : Label}
     (h : ⊢ trans unfold p a (Later.next q)) :
-    (TraceSeen γ (a :: tr) -∗ Mon (a :: tr) ∗ ▷ wpeTrace γ Mon VP (a :: tr) q) ⊢
-      wpeTrace γ Mon VP tr p := by
+    (∀ tr, ⌜Inv p tr⌝ -∗
+      ⌜Inv q (a :: tr)⌝ ∗ Mon (a :: tr) ∗ ▷ wpeTrace Inv Mon VP q) ⊢
+      wpeTrace Inv Mon VP p := by
   obtain ⟨s, hunf, hmem⟩ := (trans_valid_iff unfold p a (Later.next q)).mp h
   have hp : p = Proc.Branch s := by
     apply unfold_inj
     simpa [Proc.Branch, unfold_fold] using hunf
   rw [hp]
-  exact wpeTrace_branch_intro γ Mon VP tr hmem
+  exact wpeTrace_branch_intro Inv Mon VP hmem
 
 theorem wpeTrace_branch_elim (tr : List Label)
     (s : Hyperspace (Label × Later (Proc Value Label))) :
-    TraceOwn γ tr ∗ wpeTrace γ Mon VP tr (Proc.Branch s) ⊢
+    TraceState Inv (Proc.Branch s) tr ∗ wpeTrace Inv Mon VP (Proc.Branch s) ⊢
       ∃ (a : Label) (q : Later (Proc Value Label)), ⌜(a, q) ∈ s⌝ ∗
-        |==> (TraceOwn γ (a :: tr) ∗ TraceSeen γ (a :: tr) ∗ Mon (a :: tr) ∗
-          ▷ wpeTrace γ Mon VP (a :: tr) q.car) := by
+        traceStep Inv Mon (wpeTrace Inv Mon VP) tr a q.car := by
   rw [wpeTrace_branch]
-  iintro ⟨Hown, %a, %q, %hmem, Hstep⟩
-  iexists a, q
-  iframe %hmem
-  iapply traceStep_elim $$ [$Hown $Hstep]
+  iintro ⟨Hstate, H⟩
+  iapply H $$ %tr Hstate
 
 end WeakestPre
 
@@ -520,9 +520,10 @@ end Runs
 section Adequacy
 
 variable {Value Label : Type} [COFE Value] [COFE Label] [Inhabited Label]
-variable {GF : BundledGFunctors} [MonoListG GF Label]
+variable {GF : BundledGFunctors} [TraceG GF Label]
 local bi (IProp GF)
 
+variable (Inv : Proc Value Label → List Label → Prop)
 variable (Mon : List Label -n> IProp GF) (VP : List Label -n> (Value → IProp GF))
 variable (safe : List Label → Prop) (post : List Label → Value → Prop)
 
@@ -531,21 +532,22 @@ private theorem pure_after (n : Nat) {P Q : Prop} (h : P → Q) :
   laterN_mono n (pure_mono h)
 
 private theorem traceWP_sound {P : Prop} {choice : TraceChoice} {p : Proc Value Label} {n : Nat}
-    (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ traceWP γ Mon VP choice [] p)
-    (hresult : ∀ γ, TraceOwn γ ([] : List Label) ∗ traceWP γ Mon VP choice [] p ⊢ ▷^[n] ⌜P⌝) :
+    (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ traceWP Inv Mon VP choice p)
+    (hresult : ∀ [TraceName Label], TraceState Inv p [] ∗ traceWP Inv Mon VP choice p ⊢ ▷^[n] ⌜P⌝) :
     P := by
   apply pure_soundness (PROP := IProp GF)
   apply laterN_soundness (n := n)
-  apply (traceWP_start Mon VP choice p hwp).trans
+  apply (traceWP_start Inv Mon VP choice p hinit hwp).trans
   apply (bupd_mono ?_).trans bupd_elim
-  iintro ⟨%γ, Hown, _, Hwp⟩
-  iapply hresult γ $$ [$Hown $Hwp]
+  iintro ⟨%name, Hstate, Hwp⟩
+  letI := name
+  iapply hresult $$ [$Hstate $Hwp]
 
-private theorem wpaTrace_follow (γ : GName)
+private theorem wpaTrace_follow [TraceName Label]
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) {P : Prop}
     {n : Nat} {c d : TraceConfig Value Label} (run : TraceSteps n c d)
-    (finish : TraceOwn γ d.2 ∗ wpaTrace γ Mon VP d.2 d.1 ⊢ ⌜P⌝) :
-    TraceOwn γ c.2 ∗ wpaTrace γ Mon VP c.2 c.1 ⊢
+    (finish : TraceState Inv d.1 d.2 ∗ wpaTrace Inv Mon VP d.1 ⊢ ⌜P⌝) :
+    TraceState Inv c.1 c.2 ∗ wpaTrace Inv Mon VP c.1 ⊢
       ▷^[n] ⌜SafeTraceSteps safe n c d ∧ P⌝ := by
   induction run with
   | nil c =>
@@ -553,38 +555,39 @@ private theorem wpaTrace_follow (γ : GName)
   | @cons c d e obs n step _ _ ih =>
     cases step with
     | tick q tr =>
-      change TraceOwn γ tr ∗ traceWP γ Mon VP .demonic tr (Proc.Tick q) ⊢ ▷^[n + 1] ⌜_⌝
+      change TraceState Inv (Proc.Tick q) tr ∗
+        traceWP Inv Mon VP .demonic (Proc.Tick q) ⊢ ▷^[n + 1] ⌜_⌝
       rw [traceWP_tick]
-      iintro ⟨Hown, Hwp⟩
+      iintro ⟨Hstate, Hwp⟩
+      icases Hwp $$ %tr Hstate with ⟨Hstate, Hwp⟩
       iapply (laterN_succ_left n).mpr
       imodintro (▷^[1] _)
       iapply pure_after n (P := SafeTraceSteps safe n (q, tr) e ∧ P)
         (fun ⟨hr, hp⟩ => ⟨.cons (.tick q tr) trivial hr, hp⟩)
-      iapply ih finish $$ [$Hown $Hwp]
+      iapply ih finish $$ [$Hstate $Hwp]
     | action tr hmem =>
       rename_i s a q tail
       rw [wpaTrace_branch]
-      iintro ⟨Hown, Hwp⟩
-      ispecialize Hwp $$ %a %q %hmem
-      ihave >Hstep := traceStep_elim γ Mon tr a q.car $$ [$Hown $Hwp]
-      icases Hstep with ⟨Hown, _, Hmon, Hwp⟩
+      iintro ⟨Hstate, Hwp⟩
+      ihave >Hstep := Hwp $$ %tr Hstate %a %q %hmem
+      icases Hstep with ⟨Hstate, Hmon, Hwp⟩
       icases hmon (a :: tr) $$ Hmon with %hs
       iapply (laterN_succ_left n).mpr
       imodintro (▷^[1] _)
       iapply pure_after n (P := SafeTraceSteps safe n (q.car, a :: tr) e ∧ P)
         (fun ⟨hr, hp⟩ => ⟨.cons (.action tr hmem) hs hr, hp⟩)
-      iapply ih finish $$ [$Hown $Hwp]
+      iapply ih finish $$ [$Hstate $Hwp]
 
 /-- Every finite execution from a provable demonic WP passes the monitor at every
 recorded label. A tick preserves the current history. -/
 theorem wpaTrace_adequate
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) {p q : Proc Value Label} {tr : List Label} {n : Nat}
-    (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpaTrace γ Mon VP [] p)
+    (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpaTrace Inv Mon VP p)
     (run : TraceSteps n (p, []) (q, tr)) : SafeTraceSteps safe n (p, []) (q, tr) := by
   have result : SafeTraceSteps safe n (p, []) (q, tr) ∧ True := by
-    apply traceWP_sound Mon VP (n := n) hwp
-    intro γ
-    apply wpaTrace_follow Mon VP safe γ hmon run
+    apply traceWP_sound Inv Mon VP (n := n) hinit hwp
+    intro trace
+    apply wpaTrace_follow Inv Mon VP safe hmon run
     exact pure_intro trivial
   exact result.1
 
@@ -592,30 +595,32 @@ theorem wpaTrace_adequate
 theorem wpaTrace_adequate_return
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
     {p : Proc Value Label} {tr : List Label} {v : Value} {n : Nat}
-    (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpaTrace γ Mon VP [] p)
+    (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpaTrace Inv Mon VP p)
     (run : TraceSteps n (p, []) (Proc.Ret v, tr)) :
     SafeTraceSteps safe n (p, []) (Proc.Ret v, tr) ∧ post tr v := by
-  apply traceWP_sound Mon VP hwp
-  intro γ
-  apply wpaTrace_follow Mon VP safe γ hmon run
-  change TraceOwn γ tr ∗ traceWP γ Mon VP .demonic tr (Proc.Ret v) ⊢ ⌜post tr v⌝
+  apply traceWP_sound Inv Mon VP hinit hwp
+  intro trace
+  apply wpaTrace_follow Inv Mon VP safe hmon run
+  change TraceState Inv (Proc.Ret v) tr ∗
+    traceWP Inv Mon VP .demonic (Proc.Ret v) ⊢ ⌜post tr v⌝
   rw [traceWP_ret]
-  iintro ⟨_, H⟩
+  iintro ⟨Hstate, H⟩
+  ispecialize H $$ %tr Hstate
   iapply hpost tr v $$ H
 
 /-- The return postcondition for any trace the process can terminate with. -/
 theorem wpaTrace_adequate_returnsWithTrace
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
     {p : Proc Value Label} {tr : List Label} {v : Value}
-    (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpaTrace γ Mon VP [] p)
+    (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpaTrace Inv Mon VP p)
     (run : ReturnsWithTrace p tr v) : post tr v := by
   obtain ⟨n, run⟩ := run
-  exact (wpaTrace_adequate_return Mon VP safe post hmon hpost hwp run).2
+  exact (wpaTrace_adequate_return Inv Mon VP safe post hmon hpost hinit hwp run).2
 
-private theorem wpeTrace_through (γ : GName)
+private theorem wpeTrace_through [TraceName Label]
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
     (n : Nat) (c : TraceConfig Value Label) :
-    TraceOwn γ c.2 ∗ wpeTrace γ Mon VP c.2 c.1 ⊢ ▷^[n] ⌜SafeThrough safe post n c⌝ := by
+    TraceState Inv c.1 c.2 ∗ wpeTrace Inv Mon VP c.1 ⊢ ▷^[n] ⌜SafeThrough safe post n c⌝ := by
   induction n generalizing c with
   | zero => exact pure_intro (.zero c)
   | succ n ih =>
@@ -625,9 +630,11 @@ private theorem wpeTrace_through (γ : GName)
         apply unfold_inj
         simpa [Proc.Ret, unfold_fold] using hu
       subst p
-      change TraceOwn γ tr ∗ traceWP γ Mon VP .angelic tr (Proc.Ret v) ⊢ ▷^[n + 1] ⌜_⌝
+      change TraceState Inv (Proc.Ret v) tr ∗
+        traceWP Inv Mon VP .angelic (Proc.Ret v) ⊢ ▷^[n + 1] ⌜_⌝
       rw [traceWP_ret]
-      iintro ⟨_, H⟩
+      iintro ⟨Hstate, H⟩
+      ispecialize H $$ %tr Hstate
       icases hpost tr v $$ H with %hp
       iapply laterN_intro
       ipureintro
@@ -636,46 +643,49 @@ private theorem wpeTrace_through (γ : GName)
         apply unfold_inj
         simpa [Proc.Tick, Proc.Tau, unfold_fold] using hu
       subst p
-      change TraceOwn γ tr ∗ traceWP γ Mon VP .angelic tr (Proc.Tick q.car) ⊢ ▷^[n + 1] ⌜_⌝
+      change TraceState Inv (Proc.Tick q.car) tr ∗
+        traceWP Inv Mon VP .angelic (Proc.Tick q.car) ⊢ ▷^[n + 1] ⌜_⌝
       rw [traceWP_tick]
-      iintro ⟨Hown, Hwp⟩
+      iintro ⟨Hstate, Hwp⟩
+      icases Hwp $$ %tr Hstate with ⟨Hstate, Hwp⟩
       iapply (laterN_succ_left n).mpr
       imodintro (▷^[1] _)
       iapply pure_after n (SafeThrough.step (.tick q.car tr) trivial (safe := safe) (post := post))
-      iapply ih (q.car, tr) $$ [$Hown $Hwp]
+      iapply ih (q.car, tr) $$ [$Hstate $Hwp]
     · have hp : p = Proc.Branch s := by
         apply unfold_inj
         simpa [Proc.Branch, unfold_fold] using hu
       subst p
       iintro H
-      icases wpeTrace_branch_elim γ Mon VP tr s $$ H with ⟨%a, %q, %hmem, >Hstep⟩
-      icases Hstep with ⟨Hown, _, Hmon, Hwp⟩
+      icases wpeTrace_branch_elim Inv Mon VP tr s $$ H with ⟨%a, %q, %hmem, >Hstep⟩
+      icases Hstep with ⟨Hstate, Hmon, Hwp⟩
       icases hmon (a :: tr) $$ Hmon with %hs
       iapply (laterN_succ_left n).mpr
       imodintro (▷^[1] _)
       iapply pure_after n (SafeThrough.step (.action tr hmem) hs (safe := safe) (post := post))
-      iapply ih (q.car, a :: tr) $$ [$Hown $Hwp]
+      iapply ih (q.car, a :: tr) $$ [$Hstate $Hwp]
 
 /-- A provable angelic WP supplies a safe execution through every finite horizon,
 or a safe return before that horizon. -/
 theorem wpeTrace_adequate_through
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
-    {p : Proc Value Label} (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpeTrace γ Mon VP [] p)
+    {p : Proc Value Label} (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpeTrace Inv Mon VP p)
     (n : Nat) : SafeThrough safe post n (p, []) :=
-  traceWP_sound Mon VP hwp fun γ => wpeTrace_through Mon VP safe post γ hmon hpost n (p, [])
+  traceWP_sound Inv Mon VP hinit hwp fun [TraceName Label] =>
+    wpeTrace_through Inv Mon VP safe post hmon hpost n (p, [])
 
 /-- Any nonempty trace admitted by demonic WP satisfies the monitor. -/
 theorem wpaTrace_adequate_trace
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) {p : Proc Value Label} {tr : List Label}
-    (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpaTrace γ Mon VP [] p)
+    (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpaTrace Inv Mon VP p)
     (run : HasTrace p tr) (hne : tr ≠ []) : safe tr := by
   obtain ⟨n, q, run⟩ := run
-  exact (wpaTrace_adequate Mon VP safe hmon hwp run).monitor (fun h => (h rfl).elim) hne
+  exact (wpaTrace_adequate Inv Mon VP safe hmon hinit hwp run).monitor (fun h => (h rfl).elim) hne
 
 private theorem wpeTrace_adequate_stable
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
     (stable : ∀ {tr tr' : List Label}, tr ≡{0}≡ tr' → safe tr → safe tr')
-    {p : Proc Value Label} (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpeTrace γ Mon VP [] p) :
+    {p : Proc Value Label} (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpeTrace Inv Mon VP p) :
     (∃ n tr v, SafeTraceSteps safe n (p, []) (Proc.Ret v, tr) ∧ post tr v) ∨
       SafeInfiniteRun safe (p, []) := by
   classical
@@ -684,12 +694,12 @@ private theorem wpeTrace_adequate_stable
   · apply Or.inr
     apply safeInfiniteRun_of_prefixes stable
     intro n
-    rcases (wpeTrace_adequate_through Mon VP safe post hmon hpost hwp n).runs with
+    rcases (wpeTrace_adequate_through Inv Mon VP safe post hmon hpost hinit hwp n).runs with
       ⟨d, hd⟩ | ⟨k, _, tr, v, run, hp⟩
     · exact ⟨d, hd⟩
     · exact (hr ⟨k, tr, v, run, hp⟩).elim
 
-omit [Inhabited Label] [MonoListG GF Label] in
+omit [Inhabited Label] [TraceG GF Label] in
 /-- An Iris monitor entails a pure observation uniformly over all traces that
 agree at index zero. Downward closure lets us apply the observation at that index. -/
 private theorem monitor_at_zero (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (tr : List Label) :
@@ -703,15 +713,15 @@ private theorem monitor_at_zero (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (tr : 
 whose recorded steps pass the monitor. -/
 theorem wpeTrace_adequate
     (hmon : ∀ tr, Mon tr ⊢ ⌜safe tr⌝) (hpost : ∀ tr v, VP tr v ⊢ ⌜post tr v⌝)
-    {p : Proc Value Label} (hwp : ∀ γ, TraceSeen γ ([] : List Label) ⊢ wpeTrace γ Mon VP [] p) :
+    {p : Proc Value Label} (hinit : Inv p []) (hwp : ∀ [TraceName Label], ⊢ wpeTrace Inv Mon VP p) :
     (∃ n tr v, SafeTraceSteps safe n (p, []) (Proc.Ret v, tr) ∧ post tr v) ∨
       SafeInfiniteRun safe (p, []) := by
   let stableSafe (tr : List Label) := ∀ tr', tr ≡{0}≡ tr' → safe tr'
   have forget : ∀ tr, stableSafe tr → safe tr := fun tr h => h tr .rfl
   have stable {tr tr'} (he : tr ≡{0}≡ tr') (hs : stableSafe tr) : stableSafe tr' :=
     fun other he' => hs other (he.trans he')
-  rcases wpeTrace_adequate_stable Mon VP stableSafe post (monitor_at_zero Mon safe hmon)
-    hpost stable hwp with ⟨n, tr, v, run, hp⟩ | ⟨run, hstart, hsteps⟩
+  rcases wpeTrace_adequate_stable Inv Mon VP stableSafe post (monitor_at_zero Mon safe hmon)
+    hpost stable hinit hwp with ⟨n, tr, v, run, hp⟩ | ⟨run, hstart, hsteps⟩
   · exact .inl ⟨n, tr, v, run.mono (traceCheck_mono forget), hp⟩
   · refine .inr ⟨run, hstart, fun n => ?_⟩
     obtain ⟨obs, step, hs⟩ := hsteps n
@@ -724,55 +734,65 @@ end Adequacy
 section ProcessExamples
 
 variable {GF : BundledGFunctors} {Value Label : Type}
-variable [COFE Value] [COFE Label] [Inhabited Label] [MonoListG GF Label]
-variable (γ : GName) (Mon : List Label -n> IProp GF)
+variable [COFE Value] [COFE Label] [Inhabited Label] [TraceG GF Label]
+variable [TraceName Label]
+variable (Inv : Proc Value Label → List Label → Prop)
+variable (Mon : List Label -n> IProp GF)
 variable (VP : List Label -n> (Value → IProp GF))
 local bi (IProp GF)
 
-/-- In both choice modes, a loop is safe as long as the monitor accepts each extension. -/
+/-- In both choice modes, a loop is safe when each extension preserves the invariant
+and passes the monitor. -/
 theorem traceWP_loop (choice : TraceChoice) (a : Label)
-    (hmon : ∀ tr, ⊢ Mon (a :: tr)) :
-    ⊢ ∀ (tr : List Label), traceWP γ Mon VP choice tr (loop a) := by
+    (hinv : ∀ tr, Inv (loop a) tr → Inv (loop a) (a :: tr))
+    (hmon : ∀ tr, Inv (loop a) tr → ⊢ Mon (a :: tr)) :
+    ⊢ traceWP Inv Mon VP choice (loop a) := by
   iloeb as IH
-  iintro %tr
   conv => rhs; rw [loop_unfold]
   iapply traceWP_act_intro
-  iintro _
+  iintro %tr %hs
+  have hs : Inv (loop a) tr := by rwa [loop_unfold]
+  have hnext := hinv tr hs
+  iframe %hnext
   isplitl []
-  · iapply hmon tr
+  · iapply hmon tr hs
   · inext
-    iapply IH $$ %(a :: tr)
+    iexact IH
 
 /-- Waiting adds one copy of the label per step before checking the return postcondition. -/
 theorem traceWP_wait (choice : TraceChoice) (a : Label) (k : Nat) (v : Value)
-    (hmon : ∀ tr, ⊢ Mon (a :: tr)) (tr : List Label)
-    (hpost : ⊢ VP (List.replicate k a ++ tr) v) :
-    ⊢ traceWP γ Mon VP choice tr (wait a k v) := by
-  induction k generalizing tr with
+    (hinv : ∀ j tr, Inv (wait a (j + 1) v) tr → Inv (wait a j v) (a :: tr))
+    (hmon : ∀ j tr, Inv (wait a (j + 1) v) tr → ⊢ Mon (a :: tr))
+    (hpost : ∀ tr, Inv (Proc.Ret v) tr → ⊢ VP tr v) :
+    ⊢ traceWP Inv Mon VP choice (wait a k v) := by
+  induction k with
   | zero =>
     rw [wait, traceWP_ret]
-    exact hpost
+    unfold TraceState
+    iintro %tr ⟨_, %hs⟩
+    iapply hpost tr hs
   | succ k ih =>
-    have hnext : ⊢ VP (List.replicate k a ++ a :: tr) v := by
-      simpa only [List.replicate_succ', List.append_assoc, List.singleton_append] using hpost
     rw [wait]
     iapply traceWP_act_intro
-    iintro _
+    iintro %tr %hs
+    have hnext := hinv k tr hs
+    iframe %hnext
     isplitl []
-    · exact hmon tr
+    · exact hmon k tr hs
     · inext
-      iapply ih (a :: tr) hnext
+      exact ih
 
-/-- A demonic binary choice requires safety of both labeled alternatives. -/
-theorem wpaTrace_choose (tr : List Label) (a : Label) (p q : Proc Value Label) :
-    wpaTrace γ Mon VP tr (choose a p q) ⊣⊢
-      wpaTrace γ Mon VP tr (act a p) ∧ wpaTrace γ Mon VP tr (act a q) := by
-  unfold wpaTrace
-  rw [traceWP_act, traceWP_act]
-  change wpaTrace γ Mon VP tr (Proc.Branch (one_succ a p ∪ one_succ a q)) ⊣⊢ _
+/-- Both continuations of a demonic binary choice must be safe at the current history. -/
+theorem wpaTrace_choose (a : Label) (p q : Proc Value Label) :
+    wpaTrace Inv Mon VP (choose a p q) ⊣⊢
+      (∀ tr, TraceState Inv (choose a p q) tr -∗
+        traceStep Inv Mon (wpaTrace Inv Mon VP) tr a p ∧
+        traceStep Inv Mon (wpaTrace Inv Mon VP) tr a q) := by
+  unfold choose
   rw [wpaTrace_branch]
   constructor
-  · iintro H
+  · iintro H %tr Hstate
+    ispecialize H $$ %tr Hstate
     isplit
     · iapply H $$ %a %(Later.next p)
       ipureintro
@@ -780,23 +800,25 @@ theorem wpaTrace_choose (tr : List Label) (a : Label) (p q : Proc Value Label) :
     · iapply H $$ %a %(Later.next q)
       ipureintro
       exact Hyperspace.mem_union_right _ _ _ ((Hyperspace.mem_singleton ..).mpr rfl)
-  · iintro H %b %r %hmem
+  · iintro H %tr Hstate %b %r %hmem
+    ispecialize H $$ %tr Hstate
     rcases (Hyperspace.mem_union ..).mp hmem with hp | hq
     · cases (Hyperspace.mem_singleton ..).mp hp
       icases H with ⟨$, -⟩
     · cases (Hyperspace.mem_singleton ..).mp hq
       icases H with ⟨-, $⟩
 
-/-- An angelic binary choice requires safety of either labeled alternative. -/
-theorem wpeTrace_choose (tr : List Label) (a : Label) (p q : Proc Value Label) :
-    wpeTrace γ Mon VP tr (choose a p q) ⊣⊢
-      wpeTrace γ Mon VP tr (act a p) ∨ wpeTrace γ Mon VP tr (act a q) := by
-  unfold wpeTrace
-  rw [traceWP_act, traceWP_act]
-  change wpeTrace γ Mon VP tr (Proc.Branch (one_succ a p ∪ one_succ a q)) ⊣⊢ _
+/-- Either continuation of an angelic binary choice may be selected at the current history. -/
+theorem wpeTrace_choose (a : Label) (p q : Proc Value Label) :
+    wpeTrace Inv Mon VP (choose a p q) ⊣⊢
+      (∀ tr, TraceState Inv (choose a p q) tr -∗
+        traceStep Inv Mon (wpeTrace Inv Mon VP) tr a p ∨
+        traceStep Inv Mon (wpeTrace Inv Mon VP) tr a q) := by
+  unfold choose
   rw [wpeTrace_branch]
   constructor
-  · iintro ⟨%b, %r, %hmem, H⟩
+  · iintro H %tr Hstate
+    icases H $$ %tr Hstate with ⟨%b, %r, %hmem, H⟩
     rcases (Hyperspace.mem_union ..).mp hmem with hp | hq
     · cases (Hyperspace.mem_singleton ..).mp hp
       ileft
@@ -804,7 +826,8 @@ theorem wpeTrace_choose (tr : List Label) (a : Label) (p q : Proc Value Label) :
     · cases (Hyperspace.mem_singleton ..).mp hq
       iright
       iexact H
-  · iintro (Hp | Hq)
+  · iintro H %tr Hstate
+    icases H $$ %tr Hstate with (Hp | Hq)
     · iexists a, Later.next p
       iframe Hp
       ipureintro
@@ -960,7 +983,7 @@ theorem run_safe {state : State} {tr : List Label} (run : Run state tr) : Safe t
 
 section Logic
 
-variable {GF : BundledGFunctors} [MonoListG GF Label]
+variable {GF : BundledGFunctors} [TraceG GF Label]
 local bi (IProp GF)
 
 /-- The no-four-`b` monitor for the state graph. -/
@@ -972,42 +995,308 @@ local bi (IProp GF)
       forall₂_eq_of_forall₂_dist fun _ => h.imp fun hab => .of_eq hab
     exact heq ▸ Dist.rfl⟩
 
-private theorem safeAt_wpa (γ : GName) (VP : List Label -n> (Unit → IProp GF)) :
-    ⊢ ∀ (state : State) (tr : List Label), ⌜SafeAt state tr⌝ -∗
-      wpaTrace γ monitor VP tr (process state) := by
+/-- The current history is safe for a graph state denoting the current process. -/
+def invariant (p : Proc Unit Label) (tr : List Label) : Prop :=
+  ∃ state, p = process state ∧ SafeAt state tr
+
+theorem invariant_start : invariant (process .s) [] :=
+  ⟨.s, rfl, safeAt_start⟩
+
+variable [TraceName Label]
+
+private theorem safeAt_wpa (VP : List Label -n> (Unit → IProp GF)) :
+    ⊢ ∀ (state : State), wpaTrace invariant monitor VP (process state) := by
   iloeb as IH
-  iintro %state %tr %hs
+  iintro %state
   rw [process_eq state]
   iapply wpaTrace_branch_intro
-  iintro %label %q %hmem _
-  obtain ⟨t, edge, rfl⟩ := successors_edge hmem
+  iintro %tr %label %q %hinv %hmem
+  obtain ⟨source, heq, hs⟩ := hinv
+  have hbranches : successors process state = successors process source := by
+    have h := congrArg (fun p => unfold p) (heq.trans (process_eq source))
+    simpa [Proc.Branch, unfold_fold] using h
+  obtain ⟨t, edge, rfl⟩ := successors_edge (hbranches ▸ hmem)
   have ht := safeAt_step edge hs
+  have hnext : invariant (process t) (label :: tr) := ⟨t, rfl, ht⟩
+  iframe %hnext
   isplitl []
   · ieval (change _ ⊢@{IProp GF} ⌜Safe (label :: tr)⌝)
     ipureintro
     exact ht.1
   · inext
-    iapply IH $$ %t %(label :: tr) %ht
+    iapply IH $$ %t
 
 /-- Starting in `s` with an empty trace, every run passes the monitor. -/
-theorem wpa (γ : GName) (VP : List Label -n> (Unit → IProp GF)) :
-    ⊢ wpaTrace γ monitor VP [] (process .s) := by
-  iapply safeAt_wpa γ VP $$ %State.s %([] : List Label) %safeAt_start
+theorem wpa (VP : List Label -n> (Unit → IProp GF)) :
+    ⊢ wpaTrace invariant monitor VP (process .s) := by
+  iapply safeAt_wpa VP $$ %State.s
 
 end Logic
 
 end NoFourB
 
+/-! ## A three-state cycle with an exit -/
+
+namespace ThreeCycle
+
+inductive State where
+  | zero | one | two | done
+
+instance : COFE State := COFE.ofDiscrete _
+
+abbrev Label := Unit
+
+/-- The sole observable action. -/
+def a : Label := ()
+
+private noncomputable def shape {X : Type} [COFE X] (f : State -n> X) :
+    State → ProcF Unit Label X X
+  | .zero => .inr (.inr (Hyperspace.singleton (a, Later.next (f .one)) ∪
+      Hyperspace.singleton (a, Later.next (f .done))))
+  | .one => .inr (.inr (Hyperspace.singleton (a, Later.next (f .two))))
+  | .two => .inr (.inr (Hyperspace.singleton (a, Later.next (f .zero))))
+  | .done => .inl ()
+
+private noncomputable def coalgebra : State -n> ProcF Unit Label State State where
+  f := shape Hom.id
+  ne := ⟨fun _ _ _ h => (show _ = _ from h) ▸ Dist.rfl⟩
+
+/-- The cycle `0 -a> 1 -a> 2 -a> 0` with a silent exit from state 1.
+The incoming `a` step can go directly to the return, absorbing that silent exit
+without recording an extra label. -/
+noncomputable def process : State -n> Proc Unit Label :=
+  final_homo coalgebra
+
+private theorem unfold_process (s : State) : unfold (process s) = shape process s := by
+  have h := congrArg (fun f => f s) (final_homo_square coalgebra)
+  change unfold (process s) = COFE.OFunctor.map (F := ProcF Unit Label) process process
+    (shape Hom.id s) at h
+  rw [h]
+  cases s <;> rfl
+
+/-- Observable transitions, including the incoming step followed by the silent exit. -/
+private inductive Edge : State → State → Prop where
+  | enter : Edge .zero .one
+  | exit : Edge .zero .done
+  | advance : Edge .one .two
+  | close : Edge .two .zero
+
+private theorem edge_mem {s t : State} (e : Edge s t) :
+    ∃ b, unfold (process s) = .inr (.inr b) ∧ (a, Later.next (process t)) ∈ b := by
+  rw [unfold_process]
+  cases e
+  · exact ⟨_, rfl, Hyperspace.mem_union_left _ _ _ ((Hyperspace.mem_singleton ..).mpr rfl)⟩
+  · exact ⟨_, rfl, Hyperspace.mem_union_right _ _ _ ((Hyperspace.mem_singleton ..).mpr rfl)⟩
+  · exact ⟨_, rfl, (Hyperspace.mem_singleton ..).mpr rfl⟩
+  · exact ⟨_, rfl, (Hyperspace.mem_singleton ..).mpr rfl⟩
+
+private theorem mem_edge {s : State} {b : Hyperspace (Label × Later (Proc Unit Label))}
+    {label : Label} {q : Later (Proc Unit Label)}
+    (hu : unfold (process s) = .inr (.inr b)) (hm : (label, q) ∈ b) :
+    ∃ t, Edge s t ∧ q.car = process t := by
+  rw [unfold_process] at hu
+  cases s <;> simp [shape] at hu
+  · subst b
+    rcases (Hyperspace.mem_union ..).mp hm with h | h <;> cases (Hyperspace.mem_singleton ..).mp h
+    · exact ⟨.one, .enter, rfl⟩
+    · exact ⟨.done, .exit, rfl⟩
+  · subst b
+    cases (Hyperspace.mem_singleton ..).mp hm
+    exact ⟨.two, .advance, rfl⟩
+  · subst b
+    cases (Hyperspace.mem_singleton ..).mp hm
+    exact ⟨.zero, .close, rfl⟩
+
+private theorem process_ret {s : State} (h : unfold (process s) = .inl ()) : s = .done := by
+  rw [unfold_process] at h
+  cases s <;> simp [shape] at h ⊢
+
+private theorem process_no_tick {s : State} {q : Later (Proc Unit Label)}
+    (h : unfold (process s) = .inr (.inl q)) : False := by
+  rw [unfold_process] at h
+  cases s <;> simp [shape] at h
+
+private theorem run_length {check : Option Label → List Label → Prop} {n : Nat}
+    {c d : TraceConfig Unit Label} (run : TraceRun check n c d)
+    (h : ∃ s, c.1 = process s) : d.2.length = c.2.length + n := by
+  induction run with
+  | nil => simp
+  | cons step _ _ ih =>
+    obtain ⟨s, hs⟩ := h
+    cases step with
+    | tick q tr =>
+      have heq : Proc.Tick q = process s := hs
+      have hu := congrArg (fun p => unfold p) heq.symm
+      rw [Proc.Tick, Proc.Tau, Hom.comp_apply, unfold_fold] at hu
+      exact (process_no_tick hu).elim
+    | action tr hm =>
+      have hu := congrArg (fun p => unfold p) hs.symm
+      obtain ⟨t, _, ht⟩ := mem_edge (by simpa [Proc.Branch, unfold_fold] using hu) hm
+      have hlen := ih ⟨t, ht⟩
+      simp only [List.length_cons] at hlen
+      change _ = tr.length + _
+      omega
+
+private def phase : State → Nat
+  | .zero => 0
+  | .one | .done => 1
+  | .two => 2
+
+private def phaseInv (p : Proc Unit Label) (tr : List Label) : Prop :=
+  ∃ s, p = process s ∧ tr.length % 3 = phase s
+
+private theorem phase_step {s t : State} (edge : Edge s t) {len : Nat}
+    (h : len % 3 = phase s) : (len + 1) % 3 = phase t := by
+  cases edge <;> simp [phase] at h ⊢ <;> omega
+
+/-- A plan to exit after exactly the given number of further observations. -/
+private inductive Plan : State → Nat → Prop where
+  | done : Plan .done 0
+  | step : Edge s t → Plan t n → Plan s (n + 1)
+
+private theorem cycle_plan (k : Nat) : Plan .zero (3 * k + 1) := by
+  induction k with
+  | zero => exact .step .exit .done
+  | succ k ih =>
+    have h := Plan.step Edge.enter (Plan.step Edge.advance (Plan.step Edge.close ih))
+    rwa [show 3 * (k + 1) + 1 = 3 * k + 1 + 1 + 1 + 1 by omega]
+
+private def planInv (target : Nat) (p : Proc Unit Label) (tr : List Label) : Prop :=
+  ∃ s n, p = process s ∧ Plan s n ∧ tr.length + n = target
+
+section Logic
+
+private def resources : BundledGFunctors :=
+  BundledGFunctors.default.set 0 ⟨constOF (Excl (DiscreteO (List Label)))⟩
+
+private instance : TraceG resources Label := ⟨{ τ := 0, transp := rfl }⟩
+
+local bi (IProp resources)
+
+private def lengthProp (P : Nat → Prop) : List Label -n> IProp resources where
+  f tr := iprop(⌜P tr.length⌝)
+  ne := ⟨fun _ _ _ h => by
+    have heq := forall₂_eq_of_forall₂_dist fun _ => h.imp fun _ => Dist.rfl
+    exact heq ▸ Dist.rfl⟩
+
+private abbrev postLength (P : Nat → Prop) : List Label -n> (Unit → IProp resources) :=
+  ⟨fun tr _ => lengthProp P tr, ⟨fun _ _ _ h _ => (lengthProp P).ne.ne h⟩⟩
+
+private theorem wpa_cycle [TraceName Label] :
+    ⊢ ∀ p : Proc Unit Label,
+      wpaTrace phaseInv (Hom.const iprop(⌜True⌝)) (postLength (· % 3 = 1)) p := by
+  iloeb as IH
+  iintro %p
+  unfold wpaTrace
+  rw [traceWP_unfold]
+  unfold traceWPPre
+  unfold TraceState
+  rcases hu : unfold p with v | q | b
+  · cases v
+    iintro %tr ⟨_, %hinv⟩
+    obtain ⟨s, rfl, hs⟩ := hinv
+    have hret := process_ret hu
+    subst s
+    exact pure_intro hs
+  · iintro %tr ⟨_, %hinv⟩
+    obtain ⟨s, rfl, _⟩ := hinv
+    exact (process_no_tick hu).elim
+  · iintro %tr ⟨Hown, %hinv⟩ %label %q %hm
+    obtain ⟨s, rfl, hs⟩ := hinv
+    obtain ⟨t, edge, heq⟩ := mem_edge hu hm
+    have hnext : phaseInv q.car (label :: tr) := ⟨t, heq, phase_step edge hs⟩
+    iapply traceStep_intro $$ [$Hown]
+    iframe %hnext
+    isplitl []
+    · ieval (change _ ⊢@{IProp resources} ⌜True⌝)
+      ipureintro
+      trivial
+    · inext
+      iapply IH $$ %q.car
+
+/-- Every terminating execution from state zero records a number of labels congruent to
+one modulo three. -/
+theorem termination_length_mod
+    {tr : List Label} (run : ReturnsWithTrace (process .zero) tr ()) :
+    tr.length % 3 = 1 := by
+  apply wpaTrace_adequate_returnsWithTrace phaseInv (Hom.const iprop(⌜True⌝)) (postLength (· % 3 = 1))
+    (fun _ => True) (fun tr _ => tr.length % 3 = 1) _ _ _ _ run
+  · intro tr
+    rfl
+  · intro tr v
+    rfl
+  · exact ⟨.zero, rfl, rfl⟩
+  · intro trace
+    iapply wpa_cycle $$ %_
+
+private theorem wpe_cycle [TraceName Label] (target : Nat) :
+    ⊢ ∀ p : Proc Unit Label,
+      wpeTrace (planInv target) (lengthProp (· ≤ target)) (postLength (· = target)) p := by
+  iloeb as IH
+  iintro %p
+  unfold wpeTrace
+  rw [traceWP_unfold]
+  unfold traceWPPre
+  unfold TraceState
+  rcases hu : unfold p with v | q | b
+  · cases v
+    iintro %tr ⟨_, %hinv⟩
+    obtain ⟨s, n, rfl, plan, hlen⟩ := hinv
+    have hret := process_ret hu
+    subst s
+    cases plan with
+    | done =>
+      exact pure_intro (by simpa using hlen)
+    | step edge _ => cases edge
+  · iintro %tr ⟨_, %hinv⟩
+    obtain ⟨s, n, rfl, _, _⟩ := hinv
+    exact (process_no_tick hu).elim
+  · iintro %tr ⟨Hown, %hinv⟩
+    obtain ⟨s, n, rfl, plan, hlen⟩ := hinv
+    cases plan with
+    | done => simp [unfold_process, shape] at hu
+    | @step s t n edge rest =>
+      obtain ⟨b', hu', hm⟩ := edge_mem edge
+      have hb : b' = b := by simpa [hu] using hu'.symm
+      subst b'
+      iexists a, Later.next (process t)
+      iframe %hm
+      iapply traceStep_intro $$ [$Hown]
+      have hnext : planInv target (process t) (a :: tr) :=
+        ⟨t, n, rfl, rest, by simpa [Nat.add_right_comm, Nat.add_assoc] using hlen⟩
+      have hbound : (a :: tr).length ≤ target := by simp only [List.length_cons]; omega
+      iframe %hnext
+      isplitl []
+      · exact pure_intro hbound
+      · inext
+        iapply IH $$ %(process t)
+
+/-- For each number of complete cycles, an angelic execution exits at precisely the
+corresponding observation length. -/
+theorem termination_at_length (k : Nat) :
+    ∃ tr : List Label, ReturnsWithTrace (process .zero) tr () ∧ tr.length = 3 * k + 1 := by
+  let target := 3 * k + 1
+  let safe (tr : List Label) := tr.length ≤ target
+  let post (tr : List Label) (_ : Unit) := tr.length = target
+  have hinit : planInv target (process .zero) [] := ⟨.zero, target, rfl, cycle_plan k, by simp⟩
+  have hwp [TraceName Label] : ⊢ wpeTrace (planInv target) (lengthProp (· ≤ target))
+      (postLength (· = target)) (process .zero) := by
+    iapply wpe_cycle target $$ %_
+  have h := wpeTrace_adequate_through (planInv target) (lengthProp (· ≤ target))
+    (postLength (· = target)) safe post (fun _ => .rfl) (fun _ _ => .rfl)
+    hinit hwp (target + 1)
+  rcases h.runs with ⟨d, run⟩ | ⟨n, _, tr, v, run, hp⟩
+  · have hlen := run_length run ⟨.zero, rfl⟩
+    have hne : d.2 ≠ [] := by intro heq; simp [heq] at hlen
+    have hsafe := run.monitor (by simp) hne
+    simp only [safe] at hsafe
+    simp at hlen
+    omega
+  · cases v
+    exact ⟨tr, ⟨n, run.mono (fun _ _ _ => trivial)⟩, hp⟩
+
+end Logic
+
+end ThreeCycle
+
 end Iris.Examples.FirstOrderProcesses
-
-/- TODO:
-  For finite-memory trace monitors, derive proof rules using only the k most
-  recent labels when safety of a trace is equivalent to safety of that window.
-
-  Some other examples form classical model checking books.
-  See how much regular and LTL safety properties we can express
-
-
-  Reflection: we are not using hyperspace as a resource algebra...
-  This is very bad.
--/
